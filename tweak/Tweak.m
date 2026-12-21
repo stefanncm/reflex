@@ -22,6 +22,7 @@
 #import <mach/mach_time.h>
 #import <substrate.h>
 #import <notify.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import "RFShared.h"
 #import "RFMatch.h"
 
@@ -164,22 +165,76 @@ static void LoadRecords(void) {
 
 #pragma mark - Screen capture
 
-static UIImage *Screenshot(void) {
-    static CFTypeRef (*create)(void);
-    static CGImageRef (*get)(void);
+// A plain copy of an image in memory (screen captures can point at a buffer the system reuses).
+static CGImageRef DeepCopy(CGImageRef src) {
+    if (!src) return NULL;
+    size_t w = CGImageGetWidth(src), h = CGImageGetHeight(src);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return NULL;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), src);
+    CGImageRef out = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return out;
+}
+
+// The whole screen, through CoreAnimation's render server (works where UIKit's capture returns nothing).
+static CGImageRef RenderServerCapture(void) {
+    static void (*render)(int, CFStringRef, IOSurfaceRef, int, int);
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        create = (CFTypeRef (*)(void))dlsym(RTLD_DEFAULT, "_UICreateScreenUIImage");
-        get = (CGImageRef (*)(void))dlsym(RTLD_DEFAULT, "UIGetScreenImage");
-        if (!create && !get) Log(@"MISSING screen capture (_UICreateScreenUIImage, UIGetScreenImage)");
-    });
-    __block UIImage *img = nil;
+    dispatch_once(&once, ^{ render = dlsym(RTLD_DEFAULT, "CARenderServerRenderDisplay"); });
+    if (!render) return NULL;
+    CGSize px = UIScreen.mainScreen.nativeBounds.size;
+    int w = (int)px.width, h = (int)px.height, bpr = w * 4;
+    NSDictionary *props = @{(id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4,
+                            (id)kIOSurfaceBytesPerRow: @(bpr), (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+                            (id)kIOSurfaceAllocSize: @(bpr * h)};
+    IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+    if (!surf) return NULL;
+    render(0, CFSTR("LCD"), surf, 0, 0);
+    IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(IOSurfaceGetBaseAddress(surf), w, h, 8, IOSurfaceGetBytesPerRow(surf), cs,
+                                             kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;   // copies the pixels
+    if (ctx) CGContextRelease(ctx);
+    IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
+    CFRelease(surf);
+    return img;
+}
+
+// The screen as a CGImage that stays valid (caller releases).
+static CGImageRef CaptureScreen(void) {
+    static CFTypeRef (*create)(void);
+    static int method = -1;   // logged once: 0 UIKit, 1 render server
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ create = (CFTypeRef (*)(void))dlsym(RTLD_DEFAULT, "_UICreateScreenUIImage"); });
+    __block CGImageRef out = NULL;
     void (^grab)(void) = ^{
-        if (create) img = (__bridge_transfer UIImage *)create();
-        else if (get) { CGImageRef r = get(); if (r) { img = [UIImage imageWithCGImage:r]; CGImageRelease(r); } }
+        if (create) {
+            UIImage *img = (__bridge_transfer UIImage *)create();
+            if (img.CGImage && CGImageGetWidth(img.CGImage) > 0) {
+                out = DeepCopy(img.CGImage);
+                if (out && method != 0) { method = 0; Log(@"screen capture: UIKit, %zux%zu", CGImageGetWidth(out), CGImageGetHeight(out)); }
+            }
+        }
+        if (!out) {
+            out = RenderServerCapture();
+            if (out && method != 1) { method = 1; Log(@"screen capture: render server, %zux%zu", CGImageGetWidth(out), CGImageGetHeight(out)); }
+        }
+        if (!out) Log(@"screen capture failed");
     };
     if (NSThread.isMainThread) grab(); else dispatch_sync(dispatch_get_main_queue(), grab);
-    return img;
+    return out;
+}
+static UIImage *Screenshot(void) {
+    CGImageRef c = CaptureScreen();
+    if (!c) return nil;
+    UIImage *i = [UIImage imageWithCGImage:c];
+    CGImageRelease(c);
+    return i;
 }
 
 // Draws (part of) an image into a w x h RGBA buffer. Caller frees.
@@ -462,7 +517,9 @@ static uint64_t gRecStart;
 static NSString *gRecApp, *gRecAppName;
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *gLive;   // finger identity -> stroke being drawn
 static NSMutableArray<NSMutableDictionary *> *gStrokes;
-static NSMutableDictionary<NSNumber *, UIImage *> *gShots;               // stroke number -> screen at its start
+static NSMutableSet<NSNumber *> *gShots;   // strokes whose screen was captured (saved in RF_PENDING as shot_<n>.jpg)
+static dispatch_queue_t gShotQueue;
+#define RF_PENDING RF_DIR @"/Pending"
 static NSTimer *gGapTimer;
 static double gLastActivity;
 
@@ -475,7 +532,10 @@ static void StartRecording(void) {
     gRecApp = gFrontApp; gRecAppName = gFrontName;
     gLive = [NSMutableDictionary dictionary];
     gStrokes = [NSMutableArray array];
-    gShots = [NSMutableDictionary dictionary];
+    gShots = [NSMutableSet set];
+    if (!gShotQueue) gShotQueue = dispatch_queue_create("Reflex.shots", DISPATCH_QUEUE_SERIAL);
+    [NSFileManager.defaultManager removeItemAtPath:RF_PENDING error:nil];
+    [NSFileManager.defaultManager createDirectoryAtPath:RF_PENDING withIntermediateDirectories:YES attributes:nil error:nil];
     gLastActivity = MachToSec(mach_absolute_time());
     ConsoleSetMode(1);
     Log(@"recording in %@", gRecApp);
@@ -508,7 +568,19 @@ static void RecordFinger(IOHIDEventRef f, uint64_t ts) {
             s[@"start"] = @(MachToSec(ts - gRecStart));
             s[@"n"] = @(gStrokes.count);
             [gStrokes addObject:s];
-            if (S(@"captureImages")) { UIImage *shot = Screenshot(); if (shot) gShots[s[@"n"]] = shot; }
+            if (S(@"captureImages")) {
+                CGImageRef shot = CaptureScreen();
+                if (shot) {
+                    NSNumber *n = s[@"n"];
+                    [gShots addObject:n];
+                    dispatch_async(gShotQueue, ^{
+                        NSData *jpg = UIImageJPEGRepresentation([UIImage imageWithCGImage:shot], 0.85);
+                        NSString *path = [RF_PENDING stringByAppendingPathComponent:[NSString stringWithFormat:@"shot_%@.jpg", n]];
+                        if (!jpg.length || ![jpg writeToFile:path atomically:YES]) Log(@"couldn't save the screen of stroke %@", n);
+                        CGImageRelease(shot);
+                    });
+                }
+            }
         }
     }
     if (!s) return;
@@ -529,7 +601,7 @@ static void StopRecording(BOOL save) {
     gRecording = NO;
     [gGapTimer invalidate]; gGapTimer = nil;
     NSArray *strokes = [gStrokes copy];
-    NSDictionary *shots = [gShots copy];
+    NSSet *shots = [gShots copy];
     gStrokes = nil; gLive = nil; gShots = nil;
     ConsoleSetMode(0);
     if (!save || !strokes.count) { Log(@"recording ended, nothing saved"); return; }
@@ -544,19 +616,19 @@ static void StopRecording(BOOL save) {
         NSArray *pts = s[@"points"];
         if (!pts.count) continue;
         NSMutableDictionary *o = [@{@"start": @(round([s[@"start"] doubleValue] * 1000) / 1000), @"points": pts} mutableCopy];
-        UIImage *shot = shots[s[@"n"]];
-        if (shot) {
+        NSString *pending = [RF_PENDING stringByAppendingPathComponent:[NSString stringWithFormat:@"shot_%@.jpg", s[@"n"]]];
+        if ([shots containsObject:s[@"n"]]) {
+            if (gShotQueue) dispatch_sync(gShotQueue, ^{});   // wait until it's written
             NSString *name = [NSString stringWithFormat:@"shot_%lu.jpg", (unsigned long)outStrokes.count];
-            o[@"shot"] = name;
-            // image condition prepared (off): a box around where the finger went down
-            double x = [pts[0][1] doubleValue], y = [pts[0][2] doubleValue];
-            CGRect fixed = UIScreen.mainScreen.fixedCoordinateSpace.bounds;
-            double bw = 90.0 / fixed.size.width, bh = 90.0 / fixed.size.height;
-            o[@"cond"] = @{@"on": @NO, @"rect": @[@(MAX(0, x - bw / 2)), @(MAX(0, y - bh / 2)), @(bw), @(bh)],
-                           @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)};
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                [UIImageJPEGRepresentation(shot, 0.85) writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES];
-            });
+            if ([NSFileManager.defaultManager moveItemAtPath:pending toPath:[dir stringByAppendingPathComponent:name] error:nil]) {
+                o[@"shot"] = name;
+                // image condition prepared (off): a box around where the finger went down
+                double x = [pts[0][1] doubleValue], y = [pts[0][2] doubleValue];
+                CGRect fixed = UIScreen.mainScreen.fixedCoordinateSpace.bounds;
+                double bw = 90.0 / fixed.size.width, bh = 90.0 / fixed.size.height;
+                o[@"cond"] = @{@"on": @NO, @"rect": @[@(MAX(0, x - bw / 2)), @(MAX(0, y - bh / 2)), @(bw), @(bh)],
+                               @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)};
+            } else Log(@"stroke %@: no saved screen", s[@"n"]);
         }
         [outStrokes addObject:o];
     }

@@ -462,8 +462,9 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
         [ws save];
     }) to:info tap:nil];
 
-    if (!s[@"shot"]) {
-        [self section:@"Image" footer:@"No screen was saved for this touch, so it can't wait for an image. Turn on Settings → Save Screens While Recording and record again."];
+    NSString *shotPath = s[@"shot"] ? [[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:s[@"shot"]] : nil;
+    if (!shotPath || ![NSFileManager.defaultManager fileExistsAtPath:shotPath]) {
+        [self section:@"Image" footer:@"No screen was saved for this touch, so it can't wait for an image. Make sure Settings → Save Screens While Recording is on and record again."];
     } else {
         if (![s[@"cond"] isKindOfClass:NSMutableDictionary.class])
             s[@"cond"] = [@{@"on": @NO, @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)} mutableCopy];

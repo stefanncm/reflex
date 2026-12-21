@@ -11,7 +11,7 @@ RF_VERSION := $(shell grep '^Version:' control | cut -d' ' -f2)
 TWEAK_NAME = Reflex
 Reflex_FILES = tweak/Tweak.m tweak/RFMatch.c
 Reflex_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-function -Wno-error -DRF_VERSION=\"$(RF_VERSION)\"
-Reflex_FRAMEWORKS = UIKit Foundation CoreGraphics
+Reflex_FRAMEWORKS = UIKit Foundation CoreGraphics IOSurface
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
