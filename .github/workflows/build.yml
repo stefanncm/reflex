@@ -1,0 +1,133 @@
+name: Build Reflex (roothide + rootless)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"          # don't update Homebrew itself first (that was the slow part)
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          missing=""
+          command -v ldid >/dev/null || missing="$missing ldid"
+          command -v gmake >/dev/null || missing="$missing make"
+          command -v xz >/dev/null || missing="$missing xz"
+          command -v dpkg-deb >/dev/null || missing="$missing dpkg"
+          echo "missing:$missing"
+          [ -z "$missing" ] || brew install $missing
+
+      - name: Install Theos (RootHide fork + official) and the iOS SDK
+        run: |
+          git clone --recursive --depth 1 https://github.com/roothide/theos.git "$HOME/theos"
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos-rootless"
+          git clone --depth 1 https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          for t in "$HOME/theos" "$HOME/theos-rootless"; do
+            mkdir -p "$t/sdks"
+            cp -R "$RUNNER_TEMP/sdks/iPhoneOS16.5.sdk" "$t/sdks/"
+          done
+
+      - name: Stamp version into the app
+        run: |
+          VER=$(grep '^Version:' control | awk '{print $2}')
+          sed -i '' "s/@VERSION@/$VER/g" app/Resources/Info.plist
+          sed -i '' "s/#define RF_APP_VERSION @\"[^\"]*\"/#define RF_APP_VERSION @\"$VER\"/" app/RFStore.h
+
+      - name: Build RootHide deb (iphoneos-arm64e)
+        run: |
+          gmake package FINALPACKAGE=1 THEOS="$HOME/theos" THEOS_PACKAGE_SCHEME=roothide
+          mkdir -p out && mv packages/*.deb out/
+
+      - name: Build rootless deb (iphoneos-arm64)
+        run: |
+          rm -rf .theos packages app/.theos
+          cp control control.orig
+          sed -i '' 's/^Architecture: .*/Architecture: iphoneos-arm64/' control
+          gmake package FINALPACKAGE=1 THEOS="$HOME/theos-rootless" THEOS_PACKAGE_SCHEME=rootless
+          mv packages/*.deb out/
+          mv control.orig control
+
+      - name: Check both debs
+        run: |
+          ls -la out
+          for f in out/*.deb; do
+            echo "== $f"
+            dpkg-deb -f "$f" Package Version Architecture
+            dpkg-deb -c "$f" | grep -E 'Reflex.app/Reflex$|Reflex.dylib$'
+            dpkg-deb -c "$f" | grep -q 'Reflex.app/Reflex$' || { echo "app missing in $f"; exit 1; }
+            dpkg-deb -c "$f" | grep -q 'Reflex.dylib$' || { echo "tweak missing in $f"; exit 1; }
+          done
+          [ "$(ls out/*_iphoneos-arm64e.deb | wc -l)" -eq 1 ] || { echo "missing roothide deb"; exit 1; }
+          [ "$(ls out/*_iphoneos-arm64.deb | wc -l)" -eq 1 ] || { echo "missing rootless deb"; exit 1; }
+          dpkg-deb -c out/*_iphoneos-arm64.deb | grep -qE 'var/jb/Applications/Reflex.app/Reflex$' || { echo "rootless deb is not under /var/jb"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reflex-debs
+          path: out/*.deb
+
+      - name: Remove previous release (keep only the newest build)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete latest --cleanup-tag -y --repo "${{ github.repository }}" || true
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Reflex (latest build)
+          body: "Reflex for Dopamine on iOS 15-17. RootHide: the iphoneos-arm64e deb. Rootless: the iphoneos-arm64 deb. Easiest: add the Sileo source https://stefanncm.github.io/reflex/ and Sileo picks the right one. Respring after installing; the Reflex app appears on the Home Screen."
+          files: out/*.deb
+          make_latest: true
+
+  repo:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: reflex-debs
+          path: newdeb
+
+      - name: Get the current Sileo repo (gh-pages branch)
+        run: |
+          git fetch origin gh-pages --depth 1 && git worktree add site origin/gh-pages || { git worktree add --detach site && cd site && git checkout --orphan gh-pages && git rm -rf . -q || true; }
+
+      - name: Build the Sileo repo
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq dpkg-dev apt-utils xz-utils bzip2 zstd >/dev/null
+          VER=$(grep '^Version:' control | awk '{print $2}')
+          mkdir -p site/debs site/depictions
+          cp newdeb/*.deb site/debs/
+          # keep the 5 newest versions of each (roothide + rootless)
+          for a in iphoneos-arm64e iphoneos-arm64; do ls -1t site/debs/*_"$a".deb 2>/dev/null | tail -n +6 | xargs -r rm -f; done
+          cp repo/CydiaIcon.png repo/icon.png repo/index.html site/
+          sed "s/@VERSION@/$VER/" repo/reflex.json > site/depictions/reflex.json
+          sed "s/@VERSION@/$VER/" repo/reflex.html > site/depictions/reflex.html
+          touch site/.nojekyll
+          cd site
+          dpkg-scanpackages -m debs /dev/null > Packages
+          gzip -9kf Packages; bzip2 -9kf Packages; xz -9kf Packages; zstd -19 -qf Packages -o Packages.zst
+          apt-ftparchive -c ../repo/repo.conf release . > Release
+
+      - name: Publish
+        run: |
+          cd site
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -qm "Repo: Reflex $(grep '^Version:' ../control | awk '{print $2}')" || exit 0
+          git push -q origin HEAD:gh-pages

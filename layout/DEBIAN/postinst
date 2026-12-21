@@ -1,0 +1,10 @@
+#!/bin/sh
+# data folder (records, settings) and register the app (rootless and roothide)
+ROOT="${0%/var/lib/dpkg/info/*}"
+[ "$ROOT" = "$0" ] && ROOT=""
+mkdir -p /var/mobile/Library/Reflex/Records 2>/dev/null
+chown -R 501:501 /var/mobile/Library/Reflex 2>/dev/null
+for u in "$ROOT/usr/bin/uicache" "/usr/bin/uicache"; do
+    if [ -x "$u" ]; then "$u" -p "$ROOT/Applications/Reflex.app" >/dev/null 2>&1 || "$u" -p /Applications/Reflex.app >/dev/null 2>&1; break; fi
+done
+exit 0
