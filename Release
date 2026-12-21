@@ -1,0 +1,37 @@
+Architectures: iphoneos-arm64e iphoneos-arm64
+Codename: ios
+Components: main
+Date: Mon, 21 Dec 2026 19:15:27 +0000
+Description: Reflex - record and replay your touches (Dopamine RootHide + rootless)
+Label: Reflex
+Origin: Reflex
+Suite: stable
+Version: 1.0
+MD5Sum:
+ b98ef3a6f4a45155fdbd6f3050e8acbc             1854 Packages
+ 7432b909ee29c29d1c65eca71485c4e6              823 Packages.bz2
+ 25d6907d3495db890502fbc04d9f7c00              682 Packages.gz
+ fbd72cb390e70b427aa930b7d5419060              760 Packages.xz
+ 4b289b0175c497180401d9c7c793bb4f              671 Packages.zst
+ ece1f5c122ff8450b747e8ff3f9dea4d              255 Release
+SHA1:
+ 37f072fff2cccfcd76c952b9bf2891431f21c110             1854 Packages
+ 4ac039d805abf35475426167f16da6192aac633a              823 Packages.bz2
+ 82273990bdb14ad849fe34ce3697b5d5f38e30f4              682 Packages.gz
+ 1f0d8647d2be56a9c494b281e0168ae5ceb6c222              760 Packages.xz
+ 5c67dc54a0e6a69b2797cd386669a66b24b9dfd4              671 Packages.zst
+ 18d634bcb360dcf555b52fa8f2dbf396cead7d71              255 Release
+SHA256:
+ e45b6bb0c63fe89687ae7ef8f9f032bc5db92accd7bd5209332df4cb472ec24f             1854 Packages
+ f7716febe818d353ddaf333d737f49cb565848ef09a3fcd7532cb02c582bea3c              823 Packages.bz2
+ 5ad3051a1511a3b071b21f7790a28a29632936f8ee462867ad16d0bb411c6bc2              682 Packages.gz
+ 39b1f44458218250fe45b40712e8ebe9fe3b3719891432f50b7c1f5534f084ac              760 Packages.xz
+ f3d01a060fd581b996f2ab74ae0161b3c9e909149e7ada74c19f7bb7fae14bfb              671 Packages.zst
+ f4f581def7c7abc29e992a724ce1e5eaa465d4f29d31afc873fcc4dc294399fe              255 Release
+SHA512:
+ f6bb9c18ad5058a8cff09476b91b04c7fecc1b735d58d6efb70b0738d48f451d3bc01cb3db662ad8fa670430b070697820530ff8d1e9a403463f4866e3a8bdf9             1854 Packages
+ 5ca5604a4e5ea7dfc3e7db8b44efb59708440f55560bc4961c135f93d4bc850551114e349fd5a0942c47a6f3c41ca5e365e2a13bb692478fb3675148409afd75              823 Packages.bz2
+ effad41a14507dcadd5f35fab8dc37febecf8688572d1952a4481cab46b16f25eaf68b2540ac263448af1e4f72703e8dc1d45db5f69df39bc1bda2003e16a61f              682 Packages.gz
+ 30d5f5164c3bfb3d832967ce933dee7fb4d8e98a6e0022114ae4c65a2f4f970e8426ea359e0b7737c1ddd3721bd591d0829ac1c68bbf751a39f5519adf7f0f0c              760 Packages.xz
+ 5189ddcb720fa7f98b1c045fbf9bb6a340153a6921501998ecc702364110eb007ced75033242bb3289a92131b0c4bd9a1fffd662df9c81724d55488038c9205f              671 Packages.zst
+ a2a74b6bf29f2c85cd91a73daa2b744654a65686c0762f3270110d779034602c1a4870d50ccbf71aaea8851d3e6e9c2658e125561efc5af70d56415e0ac0408b              255 Release
