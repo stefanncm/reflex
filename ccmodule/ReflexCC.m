@@ -2,7 +2,7 @@
 // Licensed under the GNU General Public License v3.0 or later. See LICENSE.
 //
 // Control Center toggle: shows or hides the Reflex console.
-// Third-party Control Center modules need CCSupport (by opa334) on iOS 15-17; add it in
+// Third-party Control Center modules need CCSupport (by opa334, a dependency of Reflex); add it in
 // Settings > Control Center once installed. The class is made at runtime as a subclass of
 // CCUIToggleModule, so the build doesn't need ControlCenterUIKit's headers.
 #import <UIKit/UIKit.h>

@@ -6,8 +6,7 @@ Description: Record your touches and replay them with one tap, like FRep (Finger
 Maintainer: stefanncm
 Author: stefanncm
 Section: Utilities
-Depends: mobilesubstrate, firmware (>= 15.0)
-Recommends: com.opa334.ccsupport
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
 Icon: https://stefanncm.github.io/reflex/icon.png
 Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
 SileoDepiction: https://stefanncm.github.io/reflex/depictions/reflex.json

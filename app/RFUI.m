@@ -801,7 +801,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 }
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return s > 0 && self.apps.count ? [RFStore nameFor:self.apps[s - 1]] : nil; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
-    if (s == 0) return @"The floating console over your apps. It's turned on each time you open Reflex. You can also add the Reflex toggle to Control Center (needs CCSupport).";
+    if (s == 0) return @"The floating console over your apps. It's turned on each time you open Reflex. You can also add the Reflex toggle in Settings → Control Center.";
     if (self.apps.count) return nil;
     return @"No records yet.\n\nOpen any app and use the floating console: tap ● on its lower button to record your touches, tap it again to stop. "
             "Tap ▶ to replay. Tap the upper button to choose a record, double-tap it to switch pages, hold it to edit the record here. "

@@ -15,7 +15,7 @@ Record your touches and replay them with one tap, like **FRep (Finger Replayer)*
 - Stop a replay by touching the screen or pressing a button
 - Recording modes **Simple** and **Till Gap**, Edit after Recording, restricted apps
 - Share and import records (`.reflex` files)
-- **Control Center toggle** to show or hide the console (needs CCSupport); opening the app also turns the console on
+- **Control Center toggle** to show or hide the console (CCSupport is installed with Reflex); opening the app also turns the console on
 
 ## How it works
 
