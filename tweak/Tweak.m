@@ -33,10 +33,21 @@
 #pragma mark - Log
 
 static NSMutableString *gLog;
+// While a record plays: its last 20 items, with what happened at each (log lines from the player are added to them).
+static NSMutableArray<NSMutableDictionary *> *gTrace;
+static NSThread *gTraceThread;
 static void Log(NSString *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
     va_end(ap);
+    if (gTrace && NSThread.currentThread == gTraceThread) {
+        NSMutableDictionary *e = gTrace.lastObject;
+        if (e) {
+            NSRange c = [line rangeOfString:@": "];
+            NSString *what = c.location != NSNotFound && c.location < 40 ? [line substringFromIndex:NSMaxRange(c)] : line;
+            e[@"out"] = [e[@"out"] length] ? [NSString stringWithFormat:@"%@; %@", e[@"out"], what] : what;
+        }
+    }
     NSLog(@"[Reflex] %@", line);
     @synchronized (RF_DIR) {
         if (!gLog) gLog = [NSMutableString string];
@@ -354,6 +365,7 @@ static CGRect ConsoleRectFixed(void);    // console in portrait screen points
 @interface RFPlayer : NSObject
 @property (atomic) BOOL running;
 @property (atomic) BOOL stopRequested;
+@property (atomic, copy) NSString *stopReason;   // why it stopped, for the Last Run list
 - (void)playRecord:(NSDictionary *)rec dir:(NSString *)dir;
 @end
 
@@ -472,6 +484,11 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
     NSInteger repeat = rec[@"repeat"] ? [rec[@"repeat"] integerValue] : 1;
     double interval = [rec[@"interval"] doubleValue];
     Log(@"play '%@': %ld steps, repeat %ld, speed %.2f", rec[@"label"], (long)n, (long)repeat, _speed);
+    self.stopReason = nil;
+    gTrace = [NSMutableArray array];
+    gTraceThread = NSThread.currentThread;
+    uint64_t traceStart = mach_absolute_time();
+    NSInteger roundsDone = 0;
     NSMutableDictionary<NSString *, NSNumber *> *labels = [NSMutableDictionary dictionary], *ids = [NSMutableDictionary dictionary];
     // pair every Loop Begin with its Loop End
     NSInteger *endOf = calloc(MAX(1, n), sizeof(NSInteger)), *beginOf = calloc(MAX(1, n), sizeof(NSInteger));
@@ -502,7 +519,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
         NSInteger pc = 0, executed = 0;
         BOOL finished = NO;
         while (pc < n && !self.stopRequested && !finished) {
-            if (++executed > 200000) { Log(@"stopped: too many steps (endless loop?)"); self.stopRequested = YES; break; }
+            if (++executed > 200000) { Log(@"stopped: too many steps (endless loop?)"); self.stopReason = @"Too many items in a row (an endless loop?)"; self.stopRequested = YES; break; }
             NSDictionary *st = steps[pc];
             NSString *type = st[@"type"] ?: @"touch";
             NSString *name = [st[@"name"] length] ? st[@"name"] : [NSString stringWithFormat:@"#%ld", (long)pc + 1];
@@ -519,6 +536,9 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                 }
                 _progress = prog;
                 ConsoleProgress(prog);
+                [gTrace addObject:[@{@"n": @(pc + 1), @"kind": kinds[type] ?: type, @"name": st[@"name"] ?: @"",
+                                     @"t": @(MachToSec(mach_absolute_time() - traceStart)), @"round": @(run + 1), @"out": @""} mutableCopy]];
+                if (gTrace.count > 20) [gTrace removeObjectAtIndex:0];
             }
             NSInteger nextPc = pc + 1;
             if (![st[@"off"] boolValue]) {   // skipped steps (and their waits) are left out
@@ -539,12 +559,12 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                 // what a branch says to do: next / goto / stop (abort) / finish (end this run)
                 BOOL (^follow)(NSDictionary *, NSInteger) = ^BOOL(NSDictionary *br, NSInteger maxTimes) {
                     NSString *what = br[@"do"] ?: @"next";
-                    if ([what isEqualToString:@"stop"]) { self.stopRequested = YES; return NO; }
+                    if ([what isEqualToString:@"stop"]) { self.stopReason = [NSString stringWithFormat:@"Item %ld is set to Abort here", (long)pc + 1]; self.stopRequested = YES; return NO; }
                     if ([what isEqualToString:@"finish"]) return NO;
                     return YES;
                 };
 
-                if ([type isEqualToString:@"stop"]) { Log(@"%@: stop", name); self.stopRequested = YES; break; }
+                if ([type isEqualToString:@"stop"]) { Log(@"%@: stop", name); self.stopReason = [NSString stringWithFormat:@"Reached the Abort item (%ld)", (long)pc + 1]; self.stopRequested = YES; break; }
                 if ([type isEqualToString:@"finish"]) { Log(@"%@: finish", name); finished = YES; break; }
                 if ([type isEqualToString:@"touch"]) {
                     NSDictionary *c = st[@"cond"];
@@ -557,7 +577,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                             if ([c[@"search"] boolValue] && [c[@"tapFound"] boolValue]) { dx = m.dx; dy = m.dy; }
                         } else {
                             int fail = [c[@"fail"] intValue];
-                            if (fail == RFFailStop) { self.stopRequested = YES; break; }
+                            if (fail == RFFailStop) { self.stopReason = [NSString stringWithFormat:@"Image not found at item %ld (set to Abort)", (long)pc + 1]; self.stopRequested = YES; break; }
                             if (fail == RFFailFinish) { finished = YES; break; }
                             if (fail == RFFailSkip) skipTouch = YES;
                             if (fail == RFFailGoto) { skipTouch = YES; nextPc = jumpTo(@{@"target": c[@"failTarget"] ?: @"", @"label": c[@"failLabel"] ?: @""}, 0); }
@@ -623,12 +643,21 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
         }
         if (!self.stopRequested) [self pumpUntil:_qn ? _q[_qn - 1].t + SecToMach(0.02) : 0];   // let the last touches finish
         [self liftAll];
+        if (!self.stopRequested) roundsDone = run + 1;
         if (self.stopRequested) break;
         if ((repeat <= 0 || run + 1 < repeat) && interval > 0 && ![self pumpUntil:mach_absolute_time() + SecToMach(interval / _speed)]) break;
     }
     [self liftAll];
     free(endOf); free(beginOf);
+    NSArray *traceItems = gTrace ?: @[];
+    gTrace = nil; gTraceThread = nil;
     Log(@"play '%@' ended%@", rec[@"label"], self.stopRequested ? @" (stopped)" : @"");
+    {
+        NSString *why = self.stopReason ?: (self.stopRequested ? @"Stopped" : @"Finished all rounds");
+        NSDictionary *last = @{@"ended": NSDate.date, @"reason": why, @"rounds": @(roundsDone), @"repeat": @(repeat),
+                               @"seconds": @(MachToSec(mach_absolute_time() - traceStart)), @"items": traceItems};
+        [last writeToFile:[dir stringByAppendingPathComponent:@"lastrun.plist"] atomically:YES];
+    }
     self.running = NO;
     dispatch_async(dispatch_get_main_queue(), ^{ ConsoleSetMode(0); });
 }
@@ -790,7 +819,8 @@ static void StopRecording(BOOL save) {
 #pragma mark - HID callback
 
 static void StopAll(NSString *why) {
-    if (gPlayer.running && !gPlayer.stopRequested) { gPlayer.stopRequested = YES; Log(@"replay stopped: %@", why); }
+    if (gPlayer.running && !gPlayer.stopRequested) { gPlayer.stopReason = [why isEqualToString:@"hardware button"] ? @"You pressed a hardware button" : [why isEqualToString:@"touch"] ? @"You touched the screen"
+                          : [why isEqualToString:@"locked"] ? @"The phone was locked" : [NSString stringWithFormat:@"Stopped: %@", why]; gPlayer.stopRequested = YES; Log(@"replay stopped: %@", why); }
     if (gRecording) { Log(@"recording stopped: %@", why); StopRecording(YES); }
 }
 
@@ -1020,7 +1050,7 @@ static RFConsoleController *gConsole;
 }
 - (void)act {
     if (self.mode == 1) { StopRecording(YES); return; }
-    if (self.mode == 2) { gPlayer.stopRequested = YES; return; }
+    if (self.mode == 2) { gPlayer.stopReason = @"You pressed Stop"; gPlayer.stopRequested = YES; return; }
     NSDictionary *it = self.index < (NSInteger)self.items.count ? self.items[self.index] : nil;
     if (!it) return;
     if ([it[@"id"] isEqualToString:@"rec"]) StartRecording();

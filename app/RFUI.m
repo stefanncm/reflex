@@ -2143,6 +2143,71 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
 @property (nonatomic) NSInteger stepsSection;
 @end
 
+// The last 20 items of the record's last replay, newest first, and why it stopped.
+@interface RFLastRunController : UITableViewController
+@property (nonatomic, strong) NSDictionary *record;
+@property (nonatomic, strong) NSArray *steps;
+@property (nonatomic, strong) NSDictionary *run;
+@end
+@implementation RFLastRunController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Last Run";
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 60;
+}
+- (NSArray *)items { return [[self.run[@"items"] reverseObjectEnumerator] allObjects]; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 2; }
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return s == 0 ? 1 : (NSInteger)[self items].count; }
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return s == 0 ? @"Why it stopped" : @"Last items, newest first"; }
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
+    return s == 1 ? @"The top item is the last one that ran. Tap an item to open it." : nil;
+}
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    c.textLabel.numberOfLines = 0;
+    c.detailTextLabel.numberOfLines = 0;
+    c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    if (ip.section == 0) {
+        c.textLabel.text = self.run[@"reason"];
+        c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        NSDateFormatter *f = [NSDateFormatter new];
+        f.dateStyle = NSDateFormatterShortStyle; f.timeStyle = NSDateFormatterMediumStyle;
+        NSInteger rep = [self.run[@"repeat"] integerValue];
+        c.detailTextLabel.text = [NSString stringWithFormat:@"%@ · ran %@ · %ld round%@ done%@", [f stringFromDate:self.run[@"ended"]], Secs([self.run[@"seconds"] doubleValue]),
+                                  (long)[self.run[@"rounds"] integerValue], [self.run[@"rounds"] integerValue] == 1 ? @"" : @"s",
+                                  rep > 0 ? [NSString stringWithFormat:@" of %ld", (long)rep] : @""];
+        c.imageView.image = [UIImage systemImageNamed:[self.run[@"reason"] hasPrefix:@"Finished"] ? @"checkmark.circle.fill" : @"exclamationmark.octagon.fill"];
+        c.imageView.tintColor = [self.run[@"reason"] hasPrefix:@"Finished"] ? UIColor.systemGreenColor : UIColor.systemRedColor;
+        c.selectionStyle = UITableViewCellSelectionStyleNone;
+        return c;
+    }
+    NSDictionary *e = [self items][ip.row];
+    NSInteger n = [e[@"n"] integerValue];
+    c.textLabel.text = [NSString stringWithFormat:@"%ld. %@", (long)n, [e[@"name"] length] ? e[@"name"] : e[@"kind"]];
+    if (ip.row == 0) c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    NSMutableArray *parts = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"at %@", Secs([e[@"t"] doubleValue])]];
+    if ([e[@"round"] integerValue] > 1) [parts addObject:[NSString stringWithFormat:@"round %@", e[@"round"]]];
+    if ([e[@"name"] length]) [parts addObject:e[@"kind"]];
+    if ([e[@"out"] length]) [parts addObject:e[@"out"]];
+    c.detailTextLabel.text = [parts componentsJoinedByString:@" · "];
+    if (n >= 1 && n <= (NSInteger)self.steps.count) c.imageView.image = StepMenuImage(self.record[@"id"], self.steps[n - 1]);
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [t deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 0) return;
+    NSInteger n = [[self items][ip.row][@"n"] integerValue];
+    if (n < 1 || n > (NSInteger)self.steps.count) return;
+    RFStepController *sc = [RFStepController new];
+    sc.record = (NSMutableDictionary *)self.record;
+    sc.steps = (NSMutableArray *)self.steps;
+    sc.index = n - 1;
+    [self.navigationController pushViewController:sc animated:YES];
+}
+@end
+
 @implementation RFRecordController
 - (void)save { self.record[@"steps"] = self.steps; [RFStore saveRecord:self.record]; }
 - (void)viewDidLoad {
@@ -2265,6 +2330,18 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
         e.steps = ws.steps;
         [ws.navigationController pushViewController:e animated:YES];
     }];
+
+    NSDictionary *lastRun = [NSDictionary dictionaryWithContentsOfFile:[[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:@"lastrun.plist"]];
+    RFSection *lr = [self section:@"Last Run" footer:@"The last 20 items before the replay stopped, and why it stopped."];
+    UITableViewCell *lc = ValueCell(@"Last Run", lastRun ? lastRun[@"reason"] : @"Not played yet", lastRun != nil);
+    lc.imageView.image = [UIImage systemImageNamed:@"clock.arrow.circlepath"];
+    [self add:lc to:lr tap:lastRun ? ^{
+        RFLastRunController *c = [[RFLastRunController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        c.record = ws.record;
+        c.steps = ws.steps;
+        c.run = lastRun;
+        [ws.navigationController pushViewController:c animated:YES];
+    } : nil];
 
     RFSection *page = [self section:@"Console Page" footer:@"Double-tap the console's upper button to switch between pages."];
     [self add:SegmentCell(@[@"Main", @"Sub", @"Back"], [r[@"page"] integerValue], ^(NSInteger i) { ws.record[@"page"] = @(i); [ws save]; }) to:page tap:nil];
