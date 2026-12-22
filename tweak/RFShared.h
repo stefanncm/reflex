@@ -55,7 +55,7 @@ static inline NSDictionary *RFLoadSettings(void) {
 static inline NSString *RFPageName(NSInteger p) { return p == RFPageSub ? @"Sub" : p == RFPageBack ? @"Back" : @"Main"; }
 
 // Image condition / If: what to do
-enum { RFFailGoto = 3 };
+enum { RFFailGoto = 3, RFFailFinish = 4 };
 
 /* record.json (version 2: a list of steps, run one after the other)
 {
@@ -78,19 +78,28 @@ enum { RFFailGoto = 3 };
     { "type": "goto", "label": "loop", "max": 0 },
     { "type": "wait", "seconds": 2 },
     { "type": "screen" },         // a screenshot taken with the console's camera, to be turned into a step
-    { "type": "stop" }            // ends the replay
+    { "type": "stop" },           // aborts the replay
+    { "type": "finish" },         // ends this run (the record's Repeat goes on)
+    { "type": "loop", "span": 3, "count": 5 (0 = no limit), "while": "none" | "found" | "missing",
+      "rect": [...], "shot": "...", "search": true, "threshold": 0.9 }   // repeats the next `span` steps
+    destinations ("found", "missing", go to, touch fail): { "do": "next" | "tap" | "goto" | "stop" | "finish", "target": step id }
+    every step has an "id" (destinations point at it, so they survive reordering)
     any step: "off": true skips it
   ]
 }
 Version 1 records ("strokes" with absolute "start" times) are turned into touch steps when read. */
 
-// Steps of a record (converting a version 1 record). Mutable, deep.
+static inline NSString *RFNewStepID(void) { return [NSUUID.UUID.UUIDString substringToIndex:8]; }
+
+// Steps of a record (converting a version 1 record). Mutable, deep; every step gets an id.
 static inline NSMutableArray *RFStepsOf(NSDictionary *record) {
     id steps = record[@"steps"];
     if ([steps isKindOfClass:NSArray.class]) {
         NSData *d = [NSJSONSerialization dataWithJSONObject:steps options:0 error:nil];
         id m = d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
-        return [m isKindOfClass:NSMutableArray.class] ? m : [NSMutableArray array];
+        if (![m isKindOfClass:NSMutableArray.class]) return [NSMutableArray array];
+        for (NSMutableDictionary *s in m) if ([s isKindOfClass:NSMutableDictionary.class] && ![s[@"id"] length]) s[@"id"] = RFNewStepID();
+        return m;
     }
     NSArray *strokes = [record[@"strokes"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         return [a[@"start"] ?: @0 compare:b[@"start"] ?: @0];
@@ -100,6 +109,7 @@ static inline NSMutableArray *RFStepsOf(NSDictionary *record) {
     for (NSDictionary *st in strokes) {
         double start = [st[@"start"] doubleValue];
         NSMutableDictionary *step = [NSMutableDictionary dictionary];
+        step[@"id"] = RFNewStepID();
         step[@"type"] = @"touch";
         step[@"delay"] = @(round((start - prev) * 1000) / 1000);
         step[@"points"] = [st[@"points"] mutableCopy] ?: [NSMutableArray array];

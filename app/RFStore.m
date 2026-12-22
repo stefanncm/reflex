@@ -173,7 +173,15 @@
     if ([type isEqualToString:@"goto"]) return @"Go To";
     if ([type isEqualToString:@"wait"]) return @"Wait";
     if ([type isEqualToString:@"screen"]) return @"Screenshot";
-    if ([type isEqualToString:@"stop"]) return @"Stop";
+    if ([type isEqualToString:@"stop"]) return @"Abort";
+    if ([type isEqualToString:@"finish"]) return @"Finish";
+    if ([type isEqualToString:@"loop"]) {
+        NSInteger c = [step[@"count"] integerValue];
+        NSString *w = step[@"while"] ?: @"none";
+        if ([w isEqualToString:@"found"]) return @"Loop While Shown";
+        if ([w isEqualToString:@"missing"]) return @"Loop Until Shown";
+        return c > 0 ? [NSString stringWithFormat:@"Loop ×%ld", (long)c] : @"Loop";
+    }
     NSArray *pts = step[@"points"];
     if (!pts.count) return @"Touch";
     double x0 = [pts[0][1] doubleValue], y0 = [pts[0][2] doubleValue], dist = 0;

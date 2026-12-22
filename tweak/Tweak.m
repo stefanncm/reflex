@@ -463,82 +463,135 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
 #pragma mark run
 - (void)run:(NSDictionary *)rec dir:(NSString *)dir {
     NSArray *steps = RFStepsOf(rec);
+    NSInteger n = (NSInteger)steps.count;
     _speed = MAX(0.05, rec[@"speed"] ? [rec[@"speed"] doubleValue] : 1.0);
     NSInteger repeat = rec[@"repeat"] ? [rec[@"repeat"] integerValue] : 1;
     double interval = [rec[@"interval"] doubleValue];
-    Log(@"play '%@': %lu steps, repeat %ld, speed %.2f", rec[@"label"], (unsigned long)steps.count, (long)repeat, _speed);
-    NSMutableDictionary<NSString *, NSNumber *> *labels = [NSMutableDictionary dictionary];
-    for (NSUInteger i = 0; i < steps.count; i++)
+    Log(@"play '%@': %ld steps, repeat %ld, speed %.2f", rec[@"label"], (long)n, (long)repeat, _speed);
+    NSMutableDictionary<NSString *, NSNumber *> *labels = [NSMutableDictionary dictionary], *ids = [NSMutableDictionary dictionary];
+    for (NSInteger i = 0; i < n; i++) {
         if ([steps[i][@"type"] isEqualToString:@"label"] && [steps[i][@"name"] length]) labels[steps[i][@"name"]] = @(i);
+        if ([steps[i][@"id"] length]) ids[steps[i][@"id"]] = @(i);
+    }
 
     double delay = D(@"startDelay");
     if (delay > 0) [self pumpUntil:mach_absolute_time() + SecToMach(delay)];
 
     for (NSInteger run = 0; (repeat <= 0 || run < repeat) && !self.stopRequested; run++) {
         NSMutableDictionary<NSNumber *, NSNumber *> *jumps = [NSMutableDictionary dictionary];   // step -> times it jumped
+        NSMutableArray<NSMutableDictionary *> *loops = [NSMutableArray array];                    // running loops: {at, start, end, left}
         uint64_t last = mach_absolute_time();   // when the previous step started
         NSInteger pc = 0, executed = 0;
-        while (pc < (NSInteger)steps.count && !self.stopRequested) {
-            if (++executed > 100000) { Log(@"stopped: too many steps (endless loop?)"); self.stopRequested = YES; break; }
+        BOOL finished = NO;
+        while (pc < n && !self.stopRequested && !finished) {
+            if (++executed > 200000) { Log(@"stopped: too many steps (endless loop?)"); self.stopRequested = YES; break; }
             NSDictionary *st = steps[pc];
-            NSString *type = st[@"type"];
+            NSString *type = st[@"type"] ?: @"touch";
             NSString *name = [st[@"name"] length] ? st[@"name"] : [NSString stringWithFormat:@"#%ld", (long)pc + 1];
-            if ([st[@"off"] boolValue]) { pc++; continue; }   // turned off in the editor (its wait too)
-            uint64_t start = last + SecToMach([st[@"delay"] doubleValue] / _speed);
-            if (![self pumpUntil:start]) break;
-            last = MAX(start, mach_absolute_time());
-            NSString *shot = st[@"shot"] ? [dir stringByAppendingPathComponent:st[@"shot"]] : nil;
             NSInteger nextPc = pc + 1;
-            if ([type isEqualToString:@"stop"]) { Log(@"%@: stop", name); self.stopRequested = YES; break; }
+            if (![st[@"off"] boolValue]) {   // skipped steps (and their waits) are left out
+                uint64_t start = last + SecToMach([st[@"delay"] doubleValue] / _speed);
+                if (![self pumpUntil:start]) break;
+                last = MAX(start, mach_absolute_time());
+                NSString *shot = st[@"shot"] ? [dir stringByAppendingPathComponent:st[@"shot"]] : nil;
 
-            // jump to a label, at most `max` times from this step (0 = no limit)
-            NSInteger (^jumpTo)(NSString *, NSInteger) = ^NSInteger(NSString *label, NSInteger maxTimes) {
-                NSNumber *target = labels[label ?: @""];
-                if (!target) { Log(@"%@: no label '%@'", name, label); return pc + 1; }
-                NSInteger done = [jumps[@(pc)] integerValue];
-                if (maxTimes < 0 || (maxTimes > 0 && done >= maxTimes)) return pc + 1;   // -1: never jumps
-                jumps[@(pc)] = @(done + 1);
-                return target.integerValue;
-            };
+                // a destination: another step (by id, shown as its number) or a label; at most `max` jumps from here
+                NSInteger (^jumpTo)(NSDictionary *, NSInteger) = ^NSInteger(NSDictionary *d, NSInteger maxTimes) {
+                    NSNumber *target = [d[@"target"] length] ? ids[d[@"target"]] : labels[d[@"label"] ?: @""];
+                    if (!target) { Log(@"%@: destination missing", name); return pc + 1; }
+                    NSInteger done = [jumps[@(pc)] integerValue];
+                    if (maxTimes < 0 || (maxTimes > 0 && done >= maxTimes)) return pc + 1;   // -1: never jumps
+                    jumps[@(pc)] = @(done + 1);
+                    return target.integerValue;
+                };
+                // what a branch says to do: next / goto / stop (abort) / finish (end this run)
+                BOOL (^follow)(NSDictionary *, NSInteger) = ^BOOL(NSDictionary *br, NSInteger maxTimes) {
+                    NSString *what = br[@"do"] ?: @"next";
+                    if ([what isEqualToString:@"stop"]) { self.stopRequested = YES; return NO; }
+                    if ([what isEqualToString:@"finish"]) return NO;
+                    return YES;
+                };
 
-            if ([type isEqualToString:@"touch"]) {
-                NSDictionary *c = st[@"cond"];
-                double dx = 0, dy = 0;
-                BOOL skipTouch = NO;
-                if ([c[@"on"] boolValue] && shot) {
-                    RFMatchOut m = [self waitForImage:c shot:shot];
-                    Log(@"%@: image %@ (%.3f)", name, m.found ? @"found" : @"not found", m.score);
-                    if (m.found) {
-                        if ([c[@"search"] boolValue] && [c[@"tapFound"] boolValue]) { dx = m.dx; dy = m.dy; }
-                    } else {
-                        int fail = [c[@"fail"] intValue];
-                        if (fail == RFFailStop) { self.stopRequested = YES; break; }
-                        if (fail == RFFailSkip) skipTouch = YES;
-                        if (fail == RFFailGoto) { skipTouch = YES; nextPc = jumpTo(c[@"failLabel"], 0); }
+                if ([type isEqualToString:@"stop"]) { Log(@"%@: stop", name); self.stopRequested = YES; break; }
+                if ([type isEqualToString:@"finish"]) { Log(@"%@: finish", name); finished = YES; break; }
+                if ([type isEqualToString:@"touch"]) {
+                    NSDictionary *c = st[@"cond"];
+                    double dx = 0, dy = 0;
+                    BOOL skipTouch = NO;
+                    if ([c[@"on"] boolValue] && shot) {
+                        RFMatchOut m = [self waitForImage:c shot:shot];
+                        Log(@"%@: image %@ (%.3f)", name, m.found ? @"found" : @"not found", m.score);
+                        if (m.found) {
+                            if ([c[@"search"] boolValue] && [c[@"tapFound"] boolValue]) { dx = m.dx; dy = m.dy; }
+                        } else {
+                            int fail = [c[@"fail"] intValue];
+                            if (fail == RFFailStop) { self.stopRequested = YES; break; }
+                            if (fail == RFFailFinish) { finished = YES; break; }
+                            if (fail == RFFailSkip) skipTouch = YES;
+                            if (fail == RFFailGoto) { skipTouch = YES; nextPc = jumpTo(@{@"target": c[@"failTarget"] ?: @"", @"label": c[@"failLabel"] ?: @""}, 0); }
+                        }
+                        last = mach_absolute_time();
                     }
+                    if (!skipTouch) [self scheduleTouch:st[@"points"] at:last dx:dx dy:dy];
+                } else if ([type isEqualToString:@"if"]) {
+                    RFMatchOut m = shot ? [self waitForImage:st shot:shot] : (RFMatchOut){NO, 0, 0, 0};
                     last = mach_absolute_time();
+                    NSDictionary *br = m.found ? st[@"found"] : st[@"missing"];
+                    NSString *what = br[@"do"] ?: @"next";
+                    Log(@"%@: image %@ (%.3f) -> %@", name, m.found ? @"found" : @"not found", m.score, what);
+                    if (!follow(br, 0)) { if (!self.stopRequested) finished = YES; break; }
+                    if ([what isEqualToString:@"tap"] && m.found) {
+                        NSArray *r = st[@"rect"];
+                        double cx = [r[0] doubleValue] + [r[2] doubleValue] / 2, cy = [r[1] doubleValue] + [r[3] doubleValue] / 2;
+                        [self scheduleTouch:@[@[@0, @(cx), @(cy)], @[@0.08, @(cx), @(cy)]] at:last dx:m.dx dy:m.dy];
+                    }
+                    if ([what isEqualToString:@"goto"]) nextPc = jumpTo(br, [st[@"max"] integerValue]);
+                } else if ([type isEqualToString:@"goto"]) {
+                    nextPc = jumpTo(st, [st[@"max"] integerValue]);
+                } else if ([type isEqualToString:@"wait"]) {
+                    [self pumpUntil:last + SecToMach([st[@"seconds"] doubleValue] / _speed)];
+                    last = mach_absolute_time();
+                } else if ([type isEqualToString:@"loop"]) {
+                    // Loop/Section: the next `span` steps, `count` times (0 = until stopped / while the image says so)
+                    NSInteger span = MAX(0, MIN([st[@"span"] integerValue], n - pc - 1));
+                    for (NSInteger k = (NSInteger)loops.count - 1; k >= 0; k--) if ([loops[k][@"at"] integerValue] == pc) [loops removeObjectAtIndex:k];
+                    BOOL enter = span > 0;
+                    NSString *cond = st[@"while"] ?: @"none";
+                    if (enter && ![cond isEqualToString:@"none"] && shot) {
+                        RFMatchOut m = CheckImage(st, shot);
+                        enter = [cond isEqualToString:@"found"] ? m.found : !m.found;
+                        Log(@"%@: loop image %@ -> %@", name, m.found ? @"found" : @"not found", enter ? @"run" : @"skip");
+                    }
+                    if (enter) {
+                        NSInteger count = [st[@"count"] integerValue];
+                        [loops addObject:[@{@"at": @(pc), @"start": @(pc + 1), @"end": @(pc + span), @"left": @(count <= 0 ? -1 : count - 1)} mutableCopy]];
+                    } else nextPc = pc + span + 1;
                 }
-                if (!skipTouch) [self scheduleTouch:st[@"points"] at:last dx:dx dy:dy];
-            } else if ([type isEqualToString:@"if"]) {
-                RFMatchOut m = shot ? [self waitForImage:st shot:shot] : (RFMatchOut){NO, 0, 0, 0};
-                last = mach_absolute_time();
-                NSDictionary *br = m.found ? st[@"found"] : st[@"missing"];
-                NSString *what = br[@"do"] ?: @"next";
-                Log(@"%@: image %@ (%.3f) -> %@", name, m.found ? @"found" : @"not found", m.score, what);
-                if ([what isEqualToString:@"stop"]) { self.stopRequested = YES; break; }
-                if ([what isEqualToString:@"tap"] && m.found) {
-                    NSArray *r = st[@"rect"];
-                    double cx = [r[0] doubleValue] + [r[2] doubleValue] / 2, cy = [r[1] doubleValue] + [r[3] doubleValue] / 2;
-                    [self scheduleTouch:@[@[@0, @(cx), @(cy)], @[@0.08, @(cx), @(cy)]] at:last dx:m.dx dy:m.dy];
-                }
-                if ([what isEqualToString:@"goto"]) nextPc = jumpTo(br[@"label"], [st[@"max"] integerValue]);
-            } else if ([type isEqualToString:@"goto"]) {
-                nextPc = jumpTo(st[@"label"], [st[@"max"] integerValue]);
-            } else if ([type isEqualToString:@"wait"]) {
-                [self pumpUntil:last + SecToMach([st[@"seconds"] doubleValue] / _speed)];
-                last = mach_absolute_time();
+                // "label" and "screen" do nothing
             }
-            // "label" and "screen" do nothing
+            // the end of a loop's contents: go round again, or leave it
+            while (nextPc == pc + 1 && loops.count && [loops.lastObject[@"end"] integerValue] == pc) {
+                NSMutableDictionary *L = loops.lastObject;
+                NSDictionary *ls = steps[[L[@"at"] integerValue]];
+                NSInteger left = [L[@"left"] integerValue];
+                BOOL again = left != 0;
+                NSString *cond = ls[@"while"] ?: @"none";
+                if (again && ![cond isEqualToString:@"none"] && ls[@"shot"]) {
+                    RFMatchOut m = CheckImage(ls, [dir stringByAppendingPathComponent:ls[@"shot"]]);
+                    again = [cond isEqualToString:@"found"] ? m.found : !m.found;
+                }
+                if (again) {
+                    if (left > 0) L[@"left"] = @(left - 1);
+                    nextPc = [L[@"start"] integerValue];
+                    break;
+                }
+                [loops removeLastObject];
+            }
+            // a jump out of a loop leaves it
+            while (loops.count && (nextPc < [loops.lastObject[@"start"] integerValue] || nextPc > [loops.lastObject[@"end"] integerValue])) {
+                if (nextPc == [loops.lastObject[@"end"] integerValue] + 1 && nextPc == pc + 1) break;   // already handled above
+                [loops removeLastObject];
+            }
             pc = nextPc;
         }
         if (!self.stopRequested) [self pumpUntil:_qn ? _q[_qn - 1].t + SecToMach(0.02) : 0];   // let the last touches finish
