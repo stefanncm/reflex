@@ -963,7 +963,7 @@ static RFConsoleController *gConsole;
         BOOL mine = [r[@"app"] isEqualToString:gFrontApp] || [r[@"scope"] intValue] == 1;
         if (mine && [r[@"page"] integerValue] == self.page) [items addObject:r];
     }
-    [items addObject:@{@"id": @"rec", @"label": @"New\nRecording"}];
+    [items addObject:@{@"id": @"rec", @"label": @"Record"}];
     [items addObject:@{@"id": @"shot", @"label": @"Screen-\nshot"}];
     self.items = items;
     NSString *sel = self.selected[gFrontApp];
@@ -987,7 +987,16 @@ static RFConsoleController *gConsole;
         self.action.text = @"■";
         self.action.textColor = UIColor.whiteColor;
     } else if ([it[@"id"] isEqualToString:@"shot"]) {
-        self.action.text = @"📷";
+        // white, minimal camera outline
+        CGFloat pt = round(self.action.font.pointSize * 0.85);
+        UIImage *cam = [[UIImage systemImageNamed:@"camera" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightLight]]
+                         imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+        if (cam) {
+            NSTextAttachment *att = [NSTextAttachment new];
+            att.image = cam;
+            att.bounds = CGRectMake(0, round((self.action.font.capHeight - cam.size.height) / 2), cam.size.width, cam.size.height);
+            self.action.attributedText = [NSAttributedString attributedStringWithAttachment:att];
+        } else self.action.text = @"Shot";
         self.action.textColor = UIColor.whiteColor;
     } else {
         self.action.text = rec ? @"●" : @"▶";
