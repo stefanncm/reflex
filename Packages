@@ -118,3 +118,43 @@ Icon: https://stefanncm.github.io/reflex/icon.png
 Name: Reflex
 Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
 
+Package: com.stefanncm.reflex
+Version: 1.4.0
+Architecture: iphoneos-arm64
+Maintainer: stefanncm
+Installed-Size: 1288
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/com.stefanncm.reflex_1.4.0_iphoneos-arm64.deb
+Size: 234696
+MD5sum: 337de9310d7f87de5533b0586effc931
+SHA1: 0412df59fba11f88412db62a266280a38fcfbca8
+SHA256: 3ef43f722a38b8b1d9f25d7be9990a6148ef2b42b3a348d9039c66d6f2c8df0b
+Section: Utilities
+Homepage: https://github.com/stefanncm/reflex
+Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
+Author: stefanncm
+Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
+Icon: https://stefanncm.github.io/reflex/icon.png
+Name: Reflex
+Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
+
+Package: com.stefanncm.reflex
+Version: 1.4.0
+Architecture: iphoneos-arm64e
+Maintainer: stefanncm
+Installed-Size: 1288
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/com.stefanncm.reflex_1.4.0_iphoneos-arm64e.deb
+Size: 234348
+MD5sum: 00fb97fd05a2af0a2e072d7d61c025e1
+SHA1: 5c5c151d6cc81832142ec1a062f86d1b086fe838
+SHA256: bb11a59f70fc2b1444b0135b4568d5e128306593c429299c50a2f59c84deb3d3
+Section: Utilities
+Homepage: https://github.com/stefanncm/reflex
+Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
+Author: stefanncm
+Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
+Icon: https://stefanncm.github.io/reflex/icon.png
+Name: Reflex
+Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
+
