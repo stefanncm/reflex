@@ -714,6 +714,313 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
 }
 @end
 
+// Freehand eraser for an image check's picture: rubbed-out pixels are left out of the comparison.
+// One finger erases; pinch to zoom and two fingers to move around. Controls sit at the bottom.
+@interface RFEraseView : UIView
+@property (nonatomic, copy) void (^began)(CGPoint p);
+@property (nonatomic, copy) void (^moved)(CGPoint p);
+@property (nonatomic, copy) void (^ended)(BOOL cancelled);
+@end
+@implementation RFEraseView
+- (void)touchesBegan:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { if (t.count == 1 && self.began) self.began([t.anyObject locationInView:self]); }
+- (void)touchesMoved:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { if (self.moved) self.moved([t.anyObject locationInView:self]); }
+- (void)touchesEnded:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { if (self.ended) self.ended(NO); }
+- (void)touchesCancelled:(NSSet<UITouch *> *)t withEvent:(UIEvent *)e { if (self.ended) self.ended(YES); }
+@end
+
+@interface RFMaskEditor : UIViewController <UIScrollViewDelegate>
+@property (nonatomic, strong) UIImage *image;      // the boxed part of the piece
+@property (nonatomic, strong) UIImage *mask;       // same size; transparent = erased (nil = nothing erased)
+@property (nonatomic, copy) void (^done)(UIImage *mask);   // called with the new mask (nil = nothing erased)
+@end
+@implementation RFMaskEditor {
+    UIScrollView *_scroll;
+    RFEraseView *_content;
+    UIImageView *_picture;
+    CALayer *_maskLayer;
+    CAShapeLayer *_ring;
+    UISlider *_size;
+    UILabel *_sizeLabel;
+    UIButton *_undoButton;
+    CGContextRef _ctx;
+    size_t _w, _h;
+    NSMutableArray *_undo;
+    BOOL _stroking;
+    CGPoint _last;
+}
+- (void)dealloc { if (_ctx) CGContextRelease(_ctx); }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Erase";
+    self.view.backgroundColor = UIColor.blackColor;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finish)];
+    _undo = [NSMutableArray array];
+    CGImageRef img = self.image.CGImage;
+    _w = MAX(1, CGImageGetWidth(img)); _h = MAX(1, CGImageGetHeight(img));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    _ctx = CGBitmapContextCreate(NULL, _w, _h, 8, _w * 4, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    CGContextSetRGBFillColor(_ctx, 1, 1, 1, 1);
+    CGContextFillRect(_ctx, CGRectMake(0, 0, _w, _h));
+    if (self.mask.CGImage) { CGContextSetBlendMode(_ctx, kCGBlendModeCopy); CGContextDrawImage(_ctx, CGRectMake(0, 0, _w, _h), self.mask.CGImage); }
+    CGContextSetBlendMode(_ctx, kCGBlendModeClear);
+    CGContextSetLineCap(_ctx, kCGLineCapRound);
+    CGContextSetLineJoin(_ctx, kCGLineJoinRound);
+
+    _scroll = [UIScrollView new];
+    _scroll.delegate = self;
+    _scroll.maximumZoomScale = 12;
+    _scroll.minimumZoomScale = 1;
+    _scroll.delaysContentTouches = NO;
+    _scroll.panGestureRecognizer.minimumNumberOfTouches = 2;   // one finger erases
+    _scroll.showsHorizontalScrollIndicator = _scroll.showsVerticalScrollIndicator = NO;
+    [self.view addSubview:_scroll];
+    _content = [RFEraseView new];
+    [_scroll addSubview:_content];
+    UIView *checker = [UIView new];
+    checker.tag = 5;
+    checker.backgroundColor = [UIColor colorWithPatternImage:[self checker]];
+    [_content addSubview:checker];
+    _picture = [[UIImageView alloc] initWithImage:self.image];
+    _picture.layer.magnificationFilter = kCAFilterNearest;
+    _maskLayer = [CALayer layer];
+    _picture.layer.mask = _maskLayer;
+    [_content addSubview:_picture];
+    _ring = [CAShapeLayer layer];
+    _ring.fillColor = UIColor.clearColor.CGColor;
+    _ring.strokeColor = UIColor.whiteColor.CGColor;
+    _ring.hidden = YES;
+    [_content.layer addSublayer:_ring];
+    __weak typeof(self) ws = self;
+    _content.began = ^(CGPoint p) { [ws strokeBegan:p]; };
+    _content.moved = ^(CGPoint p) { [ws strokeMoved:p]; };
+    _content.ended = ^(BOOL c) { [ws strokeEnded:c]; };
+
+    UILabel *hint = [UILabel new];
+    hint.tag = 6;
+    hint.text = @"Rub out what changes (timers, numbers, animations). Erased parts are ignored by the image check. Pinch to zoom, two fingers to move.";
+    hint.numberOfLines = 0;
+    hint.font = [UIFont systemFontOfSize:13];
+    hint.textColor = UIColor.secondaryLabelColor;
+    [self.view addSubview:hint];
+    UIImageView *eraser = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"eraser"]];
+    eraser.tag = 7;
+    eraser.tintColor = UIColor.secondaryLabelColor;
+    eraser.contentMode = UIViewContentModeScaleAspectFit;
+    [self.view addSubview:eraser];
+    _size = [UISlider new];
+    _size.minimumValue = 4; _size.maximumValue = 80;
+    NSNumber *saved = [NSUserDefaults.standardUserDefaults objectForKey:@"RFEraserSize"];
+    _size.value = saved ? saved.floatValue : 24;
+    [_size addTarget:self action:@selector(sizeChanged) forControlEvents:UIControlEventValueChanged];
+    [self.view addSubview:_size];
+    _sizeLabel = [UILabel new];
+    _sizeLabel.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightRegular];
+    _sizeLabel.textAlignment = NSTextAlignmentRight;
+    [self.view addSubview:_sizeLabel];
+    _undoButton = [self bottomButton:@"Undo" symbol:@"arrow.uturn.backward" action:@selector(undoStroke)];
+    _undoButton.tag = 8;
+    UIButton *restore = [self bottomButton:@"Restore All" symbol:@"arrow.counterclockwise" action:@selector(restoreAll)];
+    restore.tag = 9;
+    [self sizeChanged];
+    [self refresh];
+}
+- (UIButton *)bottomButton:(NSString *)t symbol:(NSString *)sym action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:[@" " stringByAppendingString:t] forState:UIControlStateNormal];
+    [b setImage:[UIImage systemImageNamed:sym] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:16];
+    b.backgroundColor = [UIColor colorWithWhite:0.11 alpha:1];
+    b.layer.cornerRadius = 10;
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:b];
+    return b;
+}
+- (UIImage *)checker {
+    CGFloat q = 6;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(q * 2, q * 2)] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        [[UIColor colorWithWhite:0.55 alpha:1] setFill]; UIRectFill(CGRectMake(0, 0, q * 2, q * 2));
+        [[UIColor colorWithWhite:0.38 alpha:1] setFill]; UIRectFill(CGRectMake(0, 0, q, q)); UIRectFill(CGRectMake(q, q, q, q));
+    }];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIEdgeInsets sa = self.view.safeAreaInsets;
+    CGSize b = self.view.bounds.size;
+    CGFloat panel = 150, side = 16;
+    CGFloat bottom = b.height - sa.bottom - 8;
+    [self.view viewWithTag:8].frame = CGRectMake(side, bottom - 44, (b.width - side * 3) / 2, 44);
+    [self.view viewWithTag:9].frame = CGRectMake(side * 2 + (b.width - side * 3) / 2, bottom - 44, (b.width - side * 3) / 2, 44);
+    [self.view viewWithTag:7].frame = CGRectMake(side, bottom - 44 - 46, 24, 24);
+    _size.frame = CGRectMake(side + 34, bottom - 44 - 50, b.width - side * 2 - 34 - 44, 32);
+    _sizeLabel.frame = CGRectMake(b.width - side - 40, bottom - 44 - 46, 40, 24);
+    UILabel *hint = (UILabel *)[self.view viewWithTag:6];
+    CGSize hs = [hint sizeThatFits:CGSizeMake(b.width - side * 2, 200)];
+    hint.frame = CGRectMake(side, bottom - 44 - 60 - hs.height, b.width - side * 2, hs.height);
+    CGRect area = CGRectMake(0, sa.top, b.width, MAX(100, CGRectGetMinY(hint.frame) - 12 - sa.top));
+    (void)panel;
+    if (!CGRectEqualToRect(_scroll.frame, area)) {
+        _scroll.zoomScale = 1;
+        _scroll.frame = area;
+        CGFloat k = MIN((area.size.width - 24) / _w, (area.size.height - 24) / _h);
+        CGSize sz = CGSizeMake(floor(_w * k), floor(_h * k));
+        _content.frame = CGRectMake(0, 0, sz.width, sz.height);
+        for (UIView *v in _content.subviews) v.frame = _content.bounds;
+        _maskLayer.frame = _picture.bounds;
+        _scroll.contentSize = sz;
+        [self centre];
+    }
+}
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)sv { return _content; }
+- (void)scrollViewDidZoom:(UIScrollView *)sv { [self centre]; }
+- (void)centre {
+    CGSize b = _scroll.bounds.size, c = _scroll.contentSize;
+    _scroll.contentInset = UIEdgeInsetsMake(MAX(0, (b.height - c.height) / 2), MAX(0, (b.width - c.width) / 2), 0, 0);
+}
+- (CGFloat)pointsPerPixel { return _content.bounds.size.width / (CGFloat)_w; }
+- (void)sizeChanged {
+    _sizeLabel.text = [NSString stringWithFormat:@"%.0f", _size.value];
+    [NSUserDefaults.standardUserDefaults setObject:@(_size.value) forKey:@"RFEraserSize"];
+}
+- (CGPoint)pixel:(CGPoint)p { CGFloat k = [self pointsPerPixel]; return CGPointMake(p.x / k, _h - p.y / k); }
+- (void)showRing:(CGPoint)p {
+    CGFloat r = _size.value / 2 / MAX(0.01, _scroll.zoomScale);
+    _ring.lineWidth = 1.5 / MAX(0.01, _scroll.zoomScale);
+    _ring.path = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x - r, p.y - r, r * 2, r * 2)].CGPath;
+    _ring.hidden = NO;
+}
+- (void)strokeBegan:(CGPoint)p {
+    CGImageRef snap = CGBitmapContextCreateImage(_ctx);
+    if (snap) { [_undo addObject:(__bridge_transfer id)snap]; if (_undo.count > 40) [_undo removeObjectAtIndex:0]; }
+    _stroking = YES;
+    _last = p;
+    CGContextSetLineWidth(_ctx, _size.value / MAX(0.01, _scroll.zoomScale) / [self pointsPerPixel]);
+    CGPoint q = [self pixel:p];
+    CGContextMoveToPoint(_ctx, q.x, q.y);
+    CGContextAddLineToPoint(_ctx, q.x + 0.01, q.y);
+    CGContextStrokePath(_ctx);
+    [self showRing:p];
+    [self refresh];
+}
+- (void)strokeMoved:(CGPoint)p {
+    if (!_stroking) return;
+    CGPoint a = [self pixel:_last], b = [self pixel:p];
+    CGContextMoveToPoint(_ctx, a.x, a.y);
+    CGContextAddLineToPoint(_ctx, b.x, b.y);
+    CGContextStrokePath(_ctx);
+    _last = p;
+    [self showRing:p];
+    [self refresh];
+}
+- (void)strokeEnded:(BOOL)cancelled {
+    if (!_stroking) return;
+    _stroking = NO;
+    _ring.hidden = YES;
+    if (cancelled) [self undoStroke];   // a second finger came down: that was a zoom, not an erase
+    [self refresh];
+}
+- (void)undoStroke {
+    id last = _undo.lastObject;
+    if (!last) return;
+    [_undo removeLastObject];
+    CGContextSaveGState(_ctx);
+    CGContextSetBlendMode(_ctx, kCGBlendModeCopy);
+    CGContextDrawImage(_ctx, CGRectMake(0, 0, _w, _h), (__bridge CGImageRef)last);
+    CGContextRestoreGState(_ctx);
+    [self refresh];
+}
+- (void)restoreAll {
+    CGImageRef snap = CGBitmapContextCreateImage(_ctx);
+    if (snap) [_undo addObject:(__bridge_transfer id)snap];
+    CGContextSaveGState(_ctx);
+    CGContextSetBlendMode(_ctx, kCGBlendModeCopy);
+    CGContextSetRGBFillColor(_ctx, 1, 1, 1, 1);
+    CGContextFillRect(_ctx, CGRectMake(0, 0, _w, _h));
+    CGContextRestoreGState(_ctx);
+    [self refresh];
+}
+- (void)refresh {
+    CGImageRef m = CGBitmapContextCreateImage(_ctx);
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    _maskLayer.contents = (__bridge id)m;
+    [CATransaction commit];
+    if (m) CGImageRelease(m);
+    _undoButton.enabled = _undo.count > 0;
+}
+- (BOOL)anythingErased {
+    const uint8_t *px = CGBitmapContextGetData(_ctx);
+    if (!px) return NO;
+    for (size_t i = 0, n = _w * _h; i < n; i++) if (px[i * 4 + 3] < 250) return YES;
+    return NO;
+}
+- (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)finish {
+    UIImage *out = nil;
+    if ([self anythingErased]) {
+        CGImageRef m = CGBitmapContextCreateImage(_ctx);
+        out = [UIImage imageWithCGImage:m];
+        CGImageRelease(m);
+    }
+    void (^d)(UIImage *) = self.done;
+    [self dismissViewControllerAnimated:YES completion:^{ if (d) d(out); }];
+}
+@end
+
+// Opens the eraser on a step's boxed area; saves the result into the piece's mask.
+static void PresentMask(UIViewController *vc, NSMutableDictionary *record, NSMutableDictionary *step, void (^changed)(void)) {
+    NSString *rid = record[@"id"];
+    NSMutableDictionary *cond = [RFStore condOf:step];
+    UIImage *piece = [RFStore pieceImageFor:rid cond:cond];
+    NSArray *pr = cond[@"pieceRect"], *r = cond[@"rect"];
+    if (!piece.CGImage || pr.count != 4 || r.count != 4) { Alert(vc, @"Nothing to Erase", @"Draw the box on a screenshot first."); return; }
+    double PW = CGImageGetWidth(piece.CGImage), PH = CGImageGetHeight(piece.CGImage);
+    double px = [pr[0] doubleValue], py = [pr[1] doubleValue], pw = [pr[2] doubleValue], ph = [pr[3] doubleValue];
+    CGRect box = CGRectIntegral(CGRectMake(([r[0] doubleValue] - px) / pw * PW, ([r[1] doubleValue] - py) / ph * PH, [r[2] doubleValue] / pw * PW, [r[3] doubleValue] / ph * PH));
+    box = CGRectIntersection(box, CGRectMake(0, 0, PW, PH));
+    if (CGRectIsEmpty(box)) return;
+    CGImageRef part = CGImageCreateWithImageInRect(piece.CGImage, box);
+    UIImage *fullMask = [RFStore maskImageFor:rid cond:cond];
+    CGImageRef mpart = fullMask.CGImage ? CGImageCreateWithImageInRect(fullMask.CGImage, box) : NULL;
+    RFMaskEditor *e = [RFMaskEditor new];
+    e.image = [UIImage imageWithCGImage:part];
+    e.mask = mpart ? [UIImage imageWithCGImage:mpart] : nil;
+    if (part) CGImageRelease(part);
+    if (mpart) CGImageRelease(mpart);
+    e.done = ^(UIImage *boxMask) {
+        // put the boxed part back into the whole piece's mask
+        CGSize sz = CGSizeMake(PW, PH);
+        UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+        f.scale = 1; f.opaque = NO;
+        UIImage *nm = [[[UIGraphicsImageRenderer alloc] initWithSize:sz format:f] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+            [UIColor.whiteColor setFill]; UIRectFill(CGRectMake(0, 0, PW, PH));
+            CGContextSetBlendMode(c.CGContext, kCGBlendModeCopy);
+            if (fullMask) [fullMask drawInRect:CGRectMake(0, 0, PW, PH)];
+            if (boxMask) [boxMask drawInRect:box];
+            else { [UIColor.whiteColor setFill]; UIRectFill(box); }
+        }];
+        // nothing erased anywhere: no mask at all
+        BOOL any = NO;
+        CGImageRef ci = nm.CGImage;
+        CFDataRef data = CGDataProviderCopyData(CGImageGetDataProvider(ci));
+        if (data) {
+            const uint8_t *b = CFDataGetBytePtr(data);
+            size_t bpr = CGImageGetBytesPerRow(ci), bpp = CGImageGetBitsPerPixel(ci) / 8;
+            CGImageAlphaInfo ai = CGImageGetAlphaInfo(ci);
+            size_t ao = (ai == kCGImageAlphaPremultipliedFirst || ai == kCGImageAlphaFirst) ? 0 : bpp - 1;
+            for (size_t y = 0; y < CGImageGetHeight(ci) && !any; y++)
+                for (size_t x = 0; x < CGImageGetWidth(ci); x++) if (b[y * bpr + x * bpp + ao] < 250) { any = YES; break; }
+            CFRelease(data);
+        }
+        [RFStore setMask:any ? nm : nil forCond:cond step:step record:rid];
+        if (changed) changed();   // the caller saves
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:e];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    [vc presentViewController:nav animated:YES completion:nil];
+}
+
 @interface RFStepController : RFFormController
 @property (nonatomic, strong) NSMutableDictionary *record;
 @property (nonatomic, strong) NSMutableArray *steps;
@@ -733,7 +1040,7 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
     NSString *p = shot ? [[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:shot] : nil;
     return p && [NSFileManager.defaultManager fileExistsAtPath:p] ? p : nil;
 }
-- (UIImage *)shotImage { NSString *p = [self shotPath]; return p ? [UIImage imageWithContentsOfFile:p] : nil; }
+- (UIImage *)shotImage { return [RFStore screenImageFor:self.record[@"id"] step:self.step]; }   // or the piece on a dark screen once the screenshot is deleted
 - (BOOL)usesOwnRect { NSString *t = self.step[@"type"]; return [t isEqualToString:@"if"] || [t isEqualToString:@"loop"]; }
 - (NSArray *)boxArray {
     NSMutableDictionary *s = self.step;
@@ -848,7 +1155,7 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
 
 - (void)pickShot {
     NSArray *shots = [RFStore shotsForApp:self.record[@"app"] current:self.record[@"id"]];
-    if (!shots.count) { Alert(self, @"No Screenshots", @"There are no screen pictures for this app yet. Take some with the console's 📷 (flick its upper button past New Recording), or record with Save Screens While Recording on."); return; }
+    if (!shots.count) { Alert(self, @"No Screenshots", @"There are no screenshots for this app yet. Take some with the console's camera (flick its upper button past Record), or record with Save Screens While Recording on."); return; }
     __weak typeof(self) ws = self;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Use Screenshot" message:@"From this record and the app's other records." preferredStyle:UIAlertControllerStyleActionSheet];
     NSUInteger n = 0;
@@ -877,9 +1184,19 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
 
     if ([self hasPictureHeader]) {   // right under the picture
         RFSection *pic = [self section:nil footer:nil];
-        UITableViewCell *sc = ValueCell(@"Screenshot", s[@"shot"] ? @"Change…" : @"Choose…", YES);
+        BOOL shotThere = [self shotPath] != nil;
+        UITableViewCell *sc = ValueCell(@"Screenshot", shotThere ? @"Change…" : s[@"shot"] ? @"Deleted · Choose…" : @"Choose…", YES);
         sc.imageView.image = [UIImage systemImageNamed:@"photo.on.rectangle"];
         [self add:sc to:pic tap:^{ [ws pickShot]; }];
+        NSMutableDictionary *cond = [RFStore condOf:s];
+        BOOL checks = [self usesOwnRect] || [s[@"cond"][@"on"] boolValue];
+        if (cond && checks && [cond[@"piece"] length]) {
+            UITableViewCell *mc = ValueCell(@"Erase Parts", [cond[@"mask"] length] ? @"Some erased" : @"None", YES);
+            mc.imageView.image = [UIImage systemImageNamed:@"eraser"];
+            [self add:mc to:pic tap:^{ PresentMask(ws, ws.record, ws.step, ^{ [ws save]; [ws rebuild]; }); }];
+        }
+        if (!shotThere && s[@"shot"])
+            pic.footer = @"The screenshot was deleted. The box can still be moved a little inside its saved piece; choose another screenshot to move it further.";
     }
     RFSection *gen = [self section:nil footer:[type isEqualToString:@"label"] ? @"Go To steps and image checks jump to a label by its name." :
                        @"\"Wait Before\" is the time after the previous step started."];
@@ -943,7 +1260,7 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
 - (void)buildTouch:(NSMutableDictionary *)s {
     __weak typeof(self) ws = self;
     [self buildPosition:s];
-    if (![self shotPath]) {
+    if (![self shotPath] && ![s[@"cond"][@"piece"] length]) {
         [self section:@"Image" footer:@"This touch has no screen picture, so it can't wait for an image. Choose one below, or record with Settings → Save Screens While Recording on."];
         return;
     }
@@ -1354,16 +1671,17 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.icon.frame = self.iconBg.bounds;
     // destination marks on the icon's bottom corners
     [self.ok sizeToFit]; [self.fail sizeToFit]; [self.count sizeToFit];
-    // destinations on the card's right side: success (green) above, fail (red) below
+    // destinations between the picture and the text: success (green) above, fail (red) below
     CGFloat ow = self.ok.text.length ? self.ok.bounds.size.width + 10 : 0, fw = self.fail.text.length ? self.fail.bounds.size.width + 10 : 0;
-    CGFloat mw = MAX(ow, fw), mh = 17, mid = c.height / 2;
+    CGFloat mw = self.loopIcon ? 0 : MAX(ow, fw), mh = 17, mid = c.height / 2;
     BOOL both = ow > 0 && fw > 0;
-    self.ok.frame = CGRectMake(c.width - 8 - ow, both ? mid - mh - 2 : mid - mh / 2, ow, mh);
-    self.fail.frame = CGRectMake(c.width - 8 - fw, both ? mid + 2 : mid - mh / 2, fw, mh);
+    CGFloat mx = CGRectGetMaxX(iconArea) + 8;
+    self.ok.frame = CGRectMake(mx, both ? mid - mh - 2 : mid - mh / 2, ow, mh);
+    self.fail.frame = CGRectMake(mx, both ? mid + 2 : mid - mh / 2, fw, mh);
     self.ok.layer.cornerRadius = self.fail.layer.cornerRadius = 6;
     CGFloat cw = self.count.text.length ? self.count.bounds.size.width + 8 : 0;
-    CGFloat right = mw > 0 && !self.loopIcon ? mw + 14 : 0;   // room the marks take (loop numbers sit on the arrow)
-    self.count.frame = CGRectMake(c.width - right - cw - 6, 6, cw, 15);
+    CGFloat right = 0;
+    self.count.frame = CGRectMake(c.width - cw - 6, 6, cw, 15);
     if (self.loopIcon) {   // number under the arrow's tail: bottom right on Start Loop, bottom left on End Loop
         UILabel *m = self.loopIcon == 1 ? self.fail : self.ok;
         [m sizeToFit];
@@ -1372,7 +1690,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
                                      : CGRectMake(iconArea.origin.x - 2, CGRectGetMaxY(iconArea) - 14, w, 16);
     }
     for (UIView *v in @[self.iconBg, self.ok, self.fail]) [self.card bringSubviewToFront:v];
-    CGFloat x = 92;
+    CGFloat x = 92 + (mw > 0 ? mw + 8 : 0);   // text starts after the marks
     self.title.frame = CGRectMake(x, 7, c.width - x - right - cw - 10, 17);
     self.detail.frame = CGRectMake(x, 24, c.width - x - right - 6, c.height - 28);
 }
@@ -2151,6 +2469,166 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
 @property (nonatomic) NSInteger stepsSection;
 @end
 
+// Full-size look at one screenshot (pinch to zoom).
+@interface RFShotViewer : UIViewController <UIScrollViewDelegate>
+@property (nonatomic, strong) UIImage *image;
+@end
+@implementation RFShotViewer { UIScrollView *_sv; UIImageView *_iv; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    _sv = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    _sv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _sv.delegate = self; _sv.maximumZoomScale = 6;
+    [self.view addSubview:_sv];
+    _iv = [[UIImageView alloc] initWithImage:self.image];
+    _iv.contentMode = UIViewContentModeScaleAspectFit;
+    [_sv addSubview:_iv];
+}
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; if (_sv.zoomScale == 1) { _iv.frame = _sv.bounds; _sv.contentSize = _sv.bounds.size; } }
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)sv { return _iv; }
+@end
+
+// A record's screenshots: see which items were cut from each, delete by swiping or several at once.
+@interface RFShotsController : UITableViewController
+@property (nonatomic, strong) NSMutableDictionary *record;
+@property (nonatomic, copy) void (^changed)(void);
+@end
+@implementation RFShotsController { NSArray<NSString *> *_shots; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Screenshots";
+    self.tableView.rowHeight = 76;
+    self.tableView.allowsMultipleSelectionDuringEditing = YES;
+    [self reload];
+}
+- (void)reload {
+    _shots = [RFStore shotsIn:self.record[@"id"]];
+    [self.tableView reloadData];
+    [self updateBars];
+}
+- (NSString *)usageOf:(NSString *)f {
+    NSArray *steps = self.record[@"steps"];
+    NSMutableArray *nums = [NSMutableArray array];
+    for (NSDictionary *u in [RFStore usesOf:f in:self.record]) {
+        NSUInteger i = [steps indexOfObjectIdenticalTo:u];
+        if (i != NSNotFound) [nums addObject:[NSString stringWithFormat:@"%lu", (unsigned long)i + 1]];
+    }
+    if (!nums.count) return nil;
+    return [NSString stringWithFormat:@"Cut from by item%@ %@", nums.count == 1 ? @"" : @"s", [nums componentsJoinedByString:@", "]];
+}
+- (void)updateBars {
+    BOOL ed = self.tableView.editing;
+    if (!ed) {
+        self.navigationItem.leftBarButtonItem = nil;
+        self.navigationItem.rightBarButtonItem = _shots.count ? [[UIBarButtonItem alloc] initWithTitle:@"Select" style:UIBarButtonItemStylePlain target:self action:@selector(toggleSelect)] : nil;
+        [self.navigationController setToolbarHidden:YES animated:YES];
+        self.navigationItem.hidesBackButton = NO;
+        self.title = @"Screenshots";
+        return;
+    }
+    NSUInteger n = self.tableView.indexPathsForSelectedRows.count;
+    self.title = n ? [NSString stringWithFormat:@"%lu Selected", (unsigned long)n] : @"Select";
+    self.navigationItem.hidesBackButton = YES;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:n == _shots.count && n ? @"Deselect All" : @"Select All" style:UIBarButtonItemStylePlain target:self action:@selector(selectAll)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(toggleSelect)];
+    UIBarButtonItem *unused = [[UIBarButtonItem alloc] initWithTitle:@"Select Unused" style:UIBarButtonItemStylePlain target:self action:@selector(selectUnused)];
+    UIBarButtonItem *del = [[UIBarButtonItem alloc] initWithTitle:n ? [NSString stringWithFormat:@"Delete (%lu)", (unsigned long)n] : @"Delete" style:UIBarButtonItemStylePlain target:self action:@selector(deleteSelected)];
+    del.tintColor = UIColor.systemRedColor;
+    del.enabled = n > 0;
+    self.toolbarItems = @[unused, [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil], del];
+    [self.navigationController setToolbarHidden:NO animated:YES];
+}
+- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [self.navigationController setToolbarHidden:YES animated:animated]; }
+- (void)toggleSelect { [self.tableView setEditing:!self.tableView.editing animated:YES]; [self updateBars]; }
+- (void)selectAll {
+    BOOL all = self.tableView.indexPathsForSelectedRows.count == _shots.count;
+    for (NSUInteger i = 0; i < _shots.count; i++) {
+        NSIndexPath *ip = [NSIndexPath indexPathForRow:i inSection:0];
+        if (all) [self.tableView deselectRowAtIndexPath:ip animated:NO]; else [self.tableView selectRowAtIndexPath:ip animated:NO scrollPosition:UITableViewScrollPositionNone];
+    }
+    [self updateBars];
+}
+- (void)selectUnused {
+    for (NSUInteger i = 0; i < _shots.count; i++) {
+        NSIndexPath *ip = [NSIndexPath indexPathForRow:i inSection:0];
+        if (![self usageOf:_shots[i]]) [self.tableView selectRowAtIndexPath:ip animated:NO scrollPosition:UITableViewScrollPositionNone];
+        else [self.tableView deselectRowAtIndexPath:ip animated:NO];
+    }
+    [self updateBars];
+}
+- (void)deleteShots:(NSArray<NSString *> *)files from:(UIView *)src {
+    if (!files.count) return;
+    NSUInteger used = 0;
+    for (NSString *f in files) if ([self usageOf:f]) used++;
+    void (^go)(void) = ^{
+        [RFStore deleteShots:files fromRecord:self.record];
+        if (self.tableView.editing && files.count == self->_shots.count) [self.tableView setEditing:NO animated:NO];
+        [self reload];
+        if (self.changed) self.changed();
+    };
+    if (!used) { go(); return; }
+    NSString *msg = @"Items keep their cut-out pieces, so they still work. Their boxes can then only be moved a little; to move one further, choose another screenshot.";
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:files.count == 1 ? @"Delete This Screenshot?" : [NSString stringWithFormat:@"Delete %lu Screenshots?", (unsigned long)files.count] message:msg preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) { go(); }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = src ?: self.view;
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)deleteSelected {
+    NSMutableArray *files = [NSMutableArray array];
+    for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows) [files addObject:_shots[ip.row]];
+    [self deleteShots:files from:nil];
+}
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return (NSInteger)_shots.count; }
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
+    if (!_shots.count) return nil;
+    double mb = [RFStore sizeOfShots:_shots in:self.record[@"id"]] / 1048576.0;
+    return [NSString stringWithFormat:@"%lu screenshot%@ · %.1f MB", (unsigned long)_shots.count, _shots.count == 1 ? @"" : @"s", mb];
+}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
+    return _shots.count ? @"Items keep only their cut-out pieces, so deleting a screenshot never breaks the script." : @"No screenshots in this record.";
+}
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"shot"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"shot"];
+    NSString *f = _shots[ip.row];
+    c.textLabel.text = [NSString stringWithFormat:@"Screen %ld", (long)ip.row + 1];
+    NSString *use = [self usageOf:f];
+    c.detailTextLabel.text = use ?: @"Not used";
+    c.detailTextLabel.textColor = use ? UIColor.systemGreenColor : UIColor.secondaryLabelColor;
+    UIImage *th = [RFStore thumbFor:self.record[@"id"] shot:f];
+    if (th) {
+        CGFloat h = 64, w = round(h * th.size.width / MAX(1, th.size.height));
+        c.imageView.image = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h)] imageWithActions:^(UIGraphicsImageRendererContext *x) {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, w, h) cornerRadius:5] addClip];
+            [th drawInRect:CGRectMake(0, 0, w, h)];
+        }];
+    } else c.imageView.image = [UIImage systemImageNamed:@"photo"];
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    if (t.editing) { [self updateBars]; return; }
+    [t deselectRowAtIndexPath:ip animated:YES];
+    RFShotViewer *v = [RFShotViewer new];
+    v.image = [UIImage imageWithContentsOfFile:[[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:_shots[ip.row]]];
+    v.title = [NSString stringWithFormat:@"Screen %ld", (long)ip.row + 1];
+    [self.navigationController pushViewController:v animated:YES];
+}
+- (void)tableView:(UITableView *)t didDeselectRowAtIndexPath:(NSIndexPath *)ip { if (t.editing) [self updateBars]; }
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)t trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
+    if (t.editing) return nil;
+    NSString *f = _shots[ip.row];
+    __weak typeof(self) ws = self;
+    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Delete" handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+        [ws deleteShots:@[f] from:[t cellForRowAtIndexPath:ip]];
+        done(YES);
+    }];
+    del.image = [UIImage systemImageNamed:@"trash"];
+    return [UISwipeActionsConfiguration configurationWithActions:@[del]];
+}
+@end
+
 // The last 20 items of the record's last replay, newest first, and why it stopped.
 @interface RFLastRunController : UITableViewController
 @property (nonatomic, strong) NSDictionary *record;
@@ -2350,6 +2828,16 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
         c.run = lastRun;
         [ws.navigationController pushViewController:c animated:YES];
     } : nil];
+
+    NSArray *shotFiles = [RFStore shotsIn:self.record[@"id"]];
+    RFSection *shs = [self section:nil footer:nil];
+    UITableViewCell *shc = ValueCell(@"Screenshots", shotFiles.count ? [NSString stringWithFormat:@"%lu", (unsigned long)shotFiles.count] : @"None", YES);
+    shc.imageView.image = [UIImage systemImageNamed:@"photo.stack"];
+    [self add:shc to:shs tap:^{
+        RFShotsController *c = [[RFShotsController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+        c.record = [RFStore recordWithID:ws.record[@"id"]] ?: ws.record;   // this screen reloads when you come back
+        [ws.navigationController pushViewController:c animated:YES];
+    }];
 
     RFSection *page = [self section:@"Console Page" footer:@"Double-tap the console's upper button to switch between pages."];
     [self add:SegmentCell(@[@"Main", @"Sub", @"Back"], [r[@"page"] integerValue], ^(NSInteger i) { ws.record[@"page"] = @(i); [ws save]; }) to:page tap:nil];

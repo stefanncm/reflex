@@ -35,4 +35,18 @@
 + (NSString *)importShot:(NSString *)file from:(NSString *)fromRid into:(NSString *)rid;
 // the part of a step's screenshot in its box (or around its touch), for the step list
 + (UIImage *)cropFor:(NSString *)rid step:(NSDictionary *)step size:(CGFloat)size;
+// pieces: each image check keeps its own cut-out (its box plus a margin, "piece_<id>.png") and an
+// optional eraser mask ("mask_<id>.png", transparent = ignored), so screenshots can be deleted.
++ (NSMutableDictionary *)condOf:(NSDictionary *)step;          // the dict that holds the box (and piece), or nil
++ (BOOL)ensurePiecesIn:(NSMutableDictionary *)record;           // makes / updates pieces; YES if the record changed
++ (UIImage *)pieceImageFor:(NSString *)rid cond:(NSDictionary *)cond;
++ (UIImage *)maskImageFor:(NSString *)rid cond:(NSDictionary *)cond;
++ (void)setMask:(UIImage *)mask forCond:(NSMutableDictionary *)cond step:(NSDictionary *)step record:(NSString *)rid;   // nil clears it
+// the step's screenshot, or (when it was deleted) a dark screen with the step's piece in its place
++ (UIImage *)screenImageFor:(NSString *)rid step:(NSDictionary *)step;
++ (BOOL)shotExists:(NSString *)shot in:(NSString *)rid;
+// screenshots page
++ (NSArray<NSDictionary *> *)usesOf:(NSString *)shot in:(NSDictionary *)record;   // steps (not screenshot placeholders) that use it
++ (void)deleteShots:(NSArray<NSString *> *)shots fromRecord:(NSMutableDictionary *)record;
++ (unsigned long long)sizeOfShots:(NSArray<NSString *> *)shots in:(NSString *)rid;
 @end

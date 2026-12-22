@@ -273,9 +273,14 @@ typedef struct { BOOL found; double score; double dx, dy; } RFMatchOut;   // dx/
 
 static NSCache *gShotCache;
 static UIImage *LoadShot(NSString *path) {
-    if (!gShotCache) { gShotCache = [NSCache new]; gShotCache.countLimit = 6; }
-    UIImage *i = [gShotCache objectForKey:path];
-    if (!i) { i = [UIImage imageWithContentsOfFile:path]; if (i) [gShotCache setObject:i forKey:path]; }
+    if (!path) return nil;
+    if (!gShotCache) { gShotCache = [NSCache new]; gShotCache.countLimit = 12; }
+    // keyed with the file's time, so a piece or mask edited in the app is picked up
+    NSDate *m = [[NSFileManager.defaultManager attributesOfItemAtPath:path error:nil] fileModificationDate];
+    if (!m) return nil;
+    NSString *key = [NSString stringWithFormat:@"%@@%.3f", path, m.timeIntervalSince1970];
+    UIImage *i = [gShotCache objectForKey:key];
+    if (!i) { i = [UIImage imageWithContentsOfFile:path]; if (i) [gShotCache setObject:i forKey:key]; }
     return i;
 }
 
@@ -287,11 +292,22 @@ static RFMatchOut CheckImage(NSDictionary *cond, NSString *shotPath) {
 static RFMatchOut CheckImageInner(NSDictionary *cond, NSString *shotPath) {
     RFMatchOut out = {NO, 0, 0, 0};
     NSArray *r = cond[@"rect"];
-    UIImage *shot = LoadShot(shotPath);
-    if (r.count != 4 || !shot.CGImage) return out;
+    if (r.count != 4) return out;
     double rx = [r[0] doubleValue], ry = [r[1] doubleValue], rw = [r[2] doubleValue], rh = [r[3] doubleValue];
+    // the item's own piece (its box plus a margin) when it has one; else its screenshot
+    NSString *dir = shotPath.stringByDeletingLastPathComponent;
+    NSArray *pr = cond[@"pieceRect"];
+    UIImage *piece = dir && [cond[@"piece"] length] && pr.count == 4 ? LoadShot([dir stringByAppendingPathComponent:cond[@"piece"]]) : nil;
+    UIImage *mask = piece && [cond[@"mask"] length] ? LoadShot([dir stringByAppendingPathComponent:cond[@"mask"]]) : nil;
+    UIImage *shot = piece ?: LoadShot(shotPath);
+    if (!shot.CGImage) return out;
     CGImageRef shotImg = shot.CGImage;
     double SW = CGImageGetWidth(shotImg), SH = CGImageGetHeight(shotImg);
+    CGRect src;
+    if (piece) {
+        double px0 = [pr[0] doubleValue], py0 = [pr[1] doubleValue], pw = MAX(1e-6, [pr[2] doubleValue]), ph = MAX(1e-6, [pr[3] doubleValue]);
+        src = CGRectMake((rx - px0) / pw * SW, (ry - py0) / ph * SH, rw / pw * SW, rh / ph * SH);
+    } else src = CGRectMake(rx * SW, ry * SH, rw * SW, rh * SH);
     UIImage *now = Screenshot();
     CGImageRef nowImg = now.CGImage;
     if (!nowImg) return out;
@@ -302,7 +318,13 @@ static RFMatchOut CheckImageInner(NSDictionary *cond, NSString *shotPath) {
     double f = search ? MIN(0.5, MAX(1.0 / 8, 24.0 / MAX(1, MIN(tplW, tplH)))) : 0.5;
     int tw = MAX(4, (int)lround(tplW * f)), th = MAX(4, (int)lround(tplH * f));
     int sw = (int)lround(NW * f), sh = (int)lround(NH * f);
-    uint8_t *tpl = RGBA(shotImg, CGRectMake(rx * SW, ry * SH, rw * SW, rh * SH), tw, th);
+    uint8_t *tpl = RGBA(shotImg, src, tw, th);
+    if (tpl) for (size_t i = 0, all = (size_t)tw * th; i < all; i++) tpl[i * 4 + 3] = 255;
+    if (tpl && mask.CGImage) {   // erased parts of the piece are left out of the comparison
+        double MW = CGImageGetWidth(mask.CGImage) / SW, MH = CGImageGetHeight(mask.CGImage) / SH;
+        uint8_t *mk = RGBA(mask.CGImage, CGRectMake(src.origin.x * MW, src.origin.y * MH, src.size.width * MW, src.size.height * MH), tw, th);
+        if (mk) { for (size_t i = 0, all = (size_t)tw * th; i < all; i++) tpl[i * 4 + 3] = mk[i * 4 + 3]; free(mk); }
+    }
     uint8_t *scr = RGBA(nowImg, CGRectNull, sw, sh);
     if (tpl && scr) {
         int px = (int)lround(rx * sw), py = (int)lround(ry * sh);
