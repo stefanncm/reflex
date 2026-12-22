@@ -173,6 +173,7 @@
     if ([type isEqualToString:@"goto"]) return @"Go To";
     if ([type isEqualToString:@"wait"]) return @"Wait";
     if ([type isEqualToString:@"screen"]) return @"Screenshot";
+    if ([type isEqualToString:@"stop"]) return @"Stop";
     NSArray *pts = step[@"points"];
     if (!pts.count) return @"Touch";
     double x0 = [pts[0][1] doubleValue], y0 = [pts[0][2] doubleValue], dist = 0;

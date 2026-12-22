@@ -77,7 +77,9 @@ enum { RFFailGoto = 3 };
     { "type": "label", "name": "loop" },
     { "type": "goto", "label": "loop", "max": 0 },
     { "type": "wait", "seconds": 2 },
-    { "type": "screen" }          // a screenshot taken with the console's camera, to be turned into a step
+    { "type": "screen" },         // a screenshot taken with the console's camera, to be turned into a step
+    { "type": "stop" }            // ends the replay
+    any step: "off": true skips it
   ]
 }
 Version 1 records ("strokes" with absolute "start" times) are turned into touch steps when read. */

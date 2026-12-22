@@ -488,6 +488,8 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
             last = MAX(start, mach_absolute_time());
             NSString *shot = st[@"shot"] ? [dir stringByAppendingPathComponent:st[@"shot"]] : nil;
             NSInteger nextPc = pc + 1;
+            if ([st[@"off"] boolValue]) { pc = nextPc; continue; }   // turned off in the editor
+            if ([type isEqualToString:@"stop"]) { Log(@"%@: stop", name); self.stopRequested = YES; break; }
 
             // jump to a label, at most `max` times from this step (0 = no limit)
             NSInteger (^jumpTo)(NSString *, NSInteger) = ^NSInteger(NSString *label, NSInteger maxTimes) {
