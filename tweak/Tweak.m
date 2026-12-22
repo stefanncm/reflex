@@ -572,7 +572,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                     NSString *what = br[@"do"] ?: @"next";
                     Log(@"%@: image %@ (%.3f) -> %@", name, m.found ? @"found" : @"not found", m.score, what);
                     if (!follow(br, 0)) { if (!self.stopRequested) finished = YES; break; }
-                    if ([what isEqualToString:@"tap"] && m.found) {
+                    if (m.found && ([what isEqualToString:@"tap"] || ([what isEqualToString:@"goto"] && [br[@"tap"] boolValue]))) {
                         NSArray *r = st[@"rect"];
                         double cx = [r[0] doubleValue] + [r[2] doubleValue] / 2, cy = [r[1] doubleValue] + [r[3] doubleValue] / 2;
                         [self scheduleTouch:@[@[@0, @(cx), @(cy)], @[@0.08, @(cx), @(cy)]] at:last dx:m.dx dy:m.dy];

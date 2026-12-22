@@ -1073,10 +1073,12 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
 
     NSArray *foundOpts = @[@"next", @"tap", @"goto", @"stop", @"finish"];
     NSInteger fi = [foundOpts indexOfObject:s[@"found"][@"do"] ?: @"tap"];
-    RFSection *fs = [self section:@"When Found (success)" footer:@"Tap touches the middle of the box, where the image was found. Abort ends the replay; Finish ends this run."];
+    RFSection *fs = [self section:@"When Found (success)" footer:@"Tap touches the middle of the box, where the image was found. Go To can tap it first, then jump. Abort ends the replay; Finish ends this run."];
     [self add:SegmentCell(@[@"Next", @"Tap", @"Go To", @"Abort", @"Finish"], fi == NSNotFound ? 1 : fi, ^(NSInteger i) {
         ws.step[@"found"][@"do"] = foundOpts[i]; [ws save]; [ws rebuild];
     }) to:fs tap:nil];
+    if ([s[@"found"][@"do"] isEqualToString:@"goto"])
+        [self add:SwitchCell(@"Tap It First", [s[@"found"][@"tap"] boolValue], ^(BOOL on) { ws.step[@"found"][@"tap"] = @(on); [ws save]; }) to:fs tap:nil];
     if ([s[@"found"][@"do"] isEqualToString:@"goto"])
         [self add:ValueCell(@"Go To", DestText(self.steps, s[@"found"], @"target", @"label"), YES) to:fs tap:^{
             PickStep(ws, ws.steps, ws.index, ^(NSString *sid) { ws.step[@"found"][@"target"] = sid; [ws.step[@"found"] removeObjectForKey:@"label"]; [ws save]; [ws rebuild]; });
@@ -1475,6 +1477,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 @property (nonatomic, copy) NSArray<NSNumber *> *depths;
 @property (nonatomic) NSInteger selected;   // -1: none
 @property (nonatomic) BOOL hideSkipped;
+@property (nonatomic, strong) UIButton *menuAnchor;
 @end
 
 @implementation RFScriptEditor
@@ -1509,6 +1512,11 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.list.rowHeight = 64;
     [self.list registerClass:RFStepCard.class forCellReuseIdentifier:@"step"];
     [self.view addSubview:self.list];
+    self.menuAnchor = [UIButton buttonWithType:UIButtonTypeCustom];
+    self.menuAnchor.frame = CGRectMake(0, 0, 1, 1);
+    self.menuAnchor.alpha = 0.02;
+    self.menuAnchor.menu = [UIMenu menuWithChildren:@[]];
+    [self.view addSubview:self.menuAnchor];
     self.overlay = [RFJumpOverlay new];
     self.overlay.table = self.list;
     self.overlay.backgroundColor = UIColor.clearColor;
@@ -1831,6 +1839,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     NSString *okM = @"", *failM = @"";
     if ([type isEqualToString:@"if"]) {
         okM = DestMark(self.steps, s[@"found"], @"target", @"label", s[@"found"][@"do"] ?: @"tap");
+        if ([s[@"found"][@"do"] isEqualToString:@"goto"] && [s[@"found"][@"tap"] boolValue]) okM = [@"✋" stringByAppendingString:okM];
         failM = DestMark(self.steps, s[@"missing"], @"target", @"label", s[@"missing"][@"do"] ?: @"next");
     } else if ([type isEqualToString:@"touch"] && [s[@"cond"][@"on"] boolValue]) {
         int f = [s[@"cond"][@"fail"] intValue];
@@ -1899,21 +1908,15 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
-    if (ip.row == (NSInteger)self.steps.count) {
-        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Insert" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-        NSArray *list = [self presetList];
-        NSInteger last = (NSInteger)self.steps.count - 1;
-        for (NSUInteger p = 0; p < list.count; p++)
-            [a addAction:[UIAlertAction actionWithTitle:list[p][@"t"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { [self applyPreset:[list[p][@"p"] integerValue] at:last before:NO]; }]];
-        [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-        a.popoverPresentationController.sourceView = self.list;
-        [self presentViewController:a animated:YES completion:nil];
+    if (ip.row == (NSInteger)self.steps.count) {   // "+": the insert list as a small popup
+        RFStepCard *cell = (RFStepCard *)[t cellForRowAtIndexPath:ip];
+        PresentCompactMenu(self, self.menuAnchor, [self insertMenuAt:(NSInteger)self.steps.count - 1 before:NO], cell.card ?: t);
         return;
     }
     self.selected = ip.row;   // also where "Insert" puts new items
     [self reload];
     RFStepCard *cell = (RFStepCard *)[t cellForRowAtIndexPath:ip];
-    PresentMenuSheet(self, [self itemMenu:ip.row], cell.card ?: t);
+    PresentCompactMenu(self, self.menuAnchor, [self itemMenu:ip.row], cell.card ?: t);
 }
 - (void)openStep:(NSInteger)i {
     if (i < 0 || i >= (NSInteger)self.steps.count) return;
@@ -1937,6 +1940,21 @@ static void FlattenMenu(UIMenu *m, NSMutableArray *out) {
         if ([e isKindOfClass:UIMenu.class] && (((UIMenu *)e).options & UIMenuOptionsDisplayInline)) FlattenMenu((UIMenu *)e, out);
         else [out addObject:e];
     }
+}
+static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src);
+// The small iOS popup menu, opened by a plain tap: a 1-pt button carries the menu and is told to show it.
+// Falls back to an action sheet if this iOS can't.
+static void PresentCompactMenu(UIViewController *vc, UIButton *anchor, UIMenu *m, UIView *src) {
+    SEL sel = NSSelectorFromString(@"_presentMenuAtLocation:");
+    UIContextMenuInteraction *ci = nil;
+    if ([anchor respondsToSelector:@selector(contextMenuInteraction)]) ci = anchor.contextMenuInteraction;
+    if (!anchor || !ci || ![ci respondsToSelector:sel]) { PresentMenuSheet(vc, m, src); return; }
+    CGRect r = [src convertRect:src.bounds toView:vc.view];
+    anchor.frame = CGRectMake(CGRectGetMidX(r), CGRectGetMidY(r), 1, 1);
+    [vc.view bringSubviewToFront:anchor];
+    anchor.menu = m;
+    @try { ((void (*)(id, SEL, CGPoint))objc_msgSend)(ci, sel, CGPointMake(0.5, 0.5)); }
+    @catch (id e) { PresentMenuSheet(vc, m, src); }
 }
 static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:m.title.length ? m.title : nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
