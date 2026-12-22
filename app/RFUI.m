@@ -1762,18 +1762,9 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     UIAction *dup = [UIAction actionWithTitle:@"Duplicate" image:[UIImage systemImageNamed:@"plus.square.on.square"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ [ws insertStep:[ws copyOf:ws.steps[i]] at:i + 1 joinAfter:i]; ws.selected = i + 1; }];
     }];
-    UIAction *wait = [UIAction actionWithTitle:@"Adjust Wait…" image:[UIImage systemImageNamed:@"timer"] identifier:nil handler:^(UIAction *a) { [ws adjust:@"wait" at:i]; }];
-    NSMutableArray *mid = [@[edit, dup, wait] mutableCopy];
+    NSMutableArray *mid = [@[edit, dup] mutableCopy];
     if ([type isEqualToString:@"if"] || ([type isEqualToString:@"touch"] && [s[@"cond"][@"on"] boolValue]))
         [mid addObject:[UIAction actionWithTitle:@"Adjust Timeout…" image:[UIImage systemImageNamed:@"hourglass"] identifier:nil handler:^(UIAction *a) { [ws adjust:@"timeout" at:i]; }]];
-    UIAction *up = [UIAction actionWithTitle:@"Move Up" image:[UIImage systemImageNamed:@"arrow.up"] identifier:nil handler:^(UIAction *a) {
-        if (i == 0) return;
-        [ws change:^{ [ws moveStepFrom:i to:i - 1]; ws.selected = i - 1; }];
-    }];
-    UIAction *down = [UIAction actionWithTitle:@"Move Down" image:[UIImage systemImageNamed:@"arrow.down"] identifier:nil handler:^(UIAction *a) {
-        if (i + 1 >= (NSInteger)ws.steps.count) return;
-        [ws change:^{ [ws moveStepFrom:i to:i + 1]; ws.selected = i + 1; }];
-    }];
     UIAction *skip = [UIAction actionWithTitle:off ? @"Unskip" : @"Toggle Skip" image:[UIImage systemImageNamed:off ? @"checkmark.circle" : @"nosign"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ ws.steps[i][@"off"] = @(!off); }];
     }];
@@ -1784,7 +1775,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     return [UIMenu menuWithTitle:StepTitle(self.steps, i) children:@[
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:top],
         [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:mid],
-        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[up, down, skip, del]]]];
+        [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[skip, del]]]];
 }
 
 #pragma mark table
