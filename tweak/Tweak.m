@@ -273,13 +273,18 @@ typedef struct { BOOL found; double score; double dx, dy; } RFMatchOut;   // dx/
 
 static NSCache *gShotCache;
 static UIImage *LoadShot(NSString *path) {
-    if (!gShotCache) gShotCache = [NSCache new];
+    if (!gShotCache) { gShotCache = [NSCache new]; gShotCache.countLimit = 6; }
     UIImage *i = [gShotCache objectForKey:path];
     if (!i) { i = [UIImage imageWithContentsOfFile:path]; if (i) [gShotCache setObject:i forKey:path]; }
     return i;
 }
 
+static RFMatchOut CheckImageInner(NSDictionary *cond, NSString *shotPath);
+// Each check captures the whole screen (~12 MB): free it right away, or a long replay fills SpringBoard's memory and it gets killed.
 static RFMatchOut CheckImage(NSDictionary *cond, NSString *shotPath) {
+    @autoreleasepool { return CheckImageInner(cond, shotPath); }
+}
+static RFMatchOut CheckImageInner(NSDictionary *cond, NSString *shotPath) {
     RFMatchOut out = {NO, 0, 0, 0};
     NSArray *r = cond[@"rect"];
     UIImage *shot = LoadShot(shotPath);
@@ -518,7 +523,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
         uint64_t last = mach_absolute_time();   // when the previous step started
         NSInteger pc = 0, executed = 0;
         BOOL finished = NO;
-        while (pc < n && !self.stopRequested && !finished) {
+        while (pc < n && !self.stopRequested && !finished) { @autoreleasepool {
             if (++executed > 200000) { Log(@"stopped: too many steps (endless loop?)"); self.stopReason = @"Too many items in a row (an endless loop?)"; self.stopRequested = YES; break; }
             NSDictionary *st = steps[pc];
             NSString *type = st[@"type"] ?: @"touch";
@@ -640,7 +645,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
             // a jump out of a loop leaves it
             while (loops.count && (nextPc < [loops.lastObject[@"start"] integerValue] || nextPc > [loops.lastObject[@"end"] integerValue])) [loops removeLastObject];
             pc = nextPc;
-        }
+        }}
         if (!self.stopRequested) [self pumpUntil:_qn ? _q[_qn - 1].t + SecToMach(0.02) : 0];   // let the last touches finish
         [self liftAll];
         if (!self.stopRequested) roundsDone = run + 1;
