@@ -1443,14 +1443,6 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.countLabel.backgroundColor = Hex(0x39424E);
     self.countLabel.textAlignment = NSTextAlignmentCenter;
     [self.view addSubview:self.countLabel];
-    UILabel *pre = [UILabel new];
-    pre.tag = 77;
-    pre.text = @"Item";
-    pre.textColor = UIColor.whiteColor;
-    pre.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
-    pre.backgroundColor = Hex(0x2C3E50);
-    pre.textAlignment = NSTextAlignmentCenter;
-    [self.view addSubview:pre];
 
     self.list = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
     self.list.backgroundColor = Hex(0x1B1F24);
@@ -1466,12 +1458,6 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.overlay.userInteractionEnabled = NO;
     [self.list addSubview:self.overlay];
 
-    self.info = [[RFInfoPanel alloc] initWithFrame:CGRectZero];
-    [self.info.preview addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(editSelected)]];
-    [self.info.edit addTarget:self action:@selector(editSelected) forControlEvents:UIControlEventTouchUpInside];
-    [self.info.toggle addTarget:self action:@selector(toggleSelected) forControlEvents:UIControlEventTouchUpInside];
-    [self.info.del addTarget:self action:@selector(deleteSelected) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:self.info];
 }
 - (UIMenu *)topMenu {
     __weak typeof(self) ws = self;
@@ -1497,11 +1483,9 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     [super viewDidLayoutSubviews];
     UIEdgeInsets safe = self.view.safeAreaInsets;
     CGRect r = UIEdgeInsetsInsetRect(self.view.bounds, safe);
-    CGFloat leftW = round(r.size.width * 0.58);
-    self.countLabel.frame = CGRectMake(r.origin.x, r.origin.y, leftW, 40);
-    [self.view viewWithTag:77].frame = CGRectMake(r.origin.x + leftW, r.origin.y, r.size.width - leftW, 40);
-    self.list.frame = CGRectMake(r.origin.x, r.origin.y + 40, leftW, r.size.height - 40);
-    self.info.frame = CGRectMake(r.origin.x + leftW, r.origin.y + 40, r.size.width - leftW, r.size.height - 40);
+    // one column: the list uses the whole width
+    self.countLabel.frame = CGRectMake(r.origin.x, r.origin.y, r.size.width, 40);
+    self.list.frame = CGRectMake(r.origin.x, r.origin.y + 40, r.size.width, r.size.height - 40);
     [self layoutOverlay];
 }
 - (void)layoutOverlay {
@@ -1859,9 +1843,9 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         [self presentViewController:a animated:YES completion:nil];
         return;
     }
-    if (self.selected == ip.row) { [self openStep:ip.row]; return; }   // second tap edits
-    self.selected = ip.row;
+    self.selected = ip.row;   // also where "Insert" puts new items
     [self reload];
+    [self openStep:ip.row];
 }
 - (void)openStep:(NSInteger)i {
     if (i < 0 || i >= (NSInteger)self.steps.count) return;
@@ -1882,6 +1866,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 #pragma mark right column
 - (void)showInfo {
     RFInfoPanel *p = self.info;
+    if (!p) return;   // the right column is gone
     BOOL has = self.selected >= 0 && self.selected < (NSInteger)self.steps.count;
     p.empty.hidden = has;
     for (UIView *v in @[p.preview, p.title, p.kind, p.details, p.edit, p.toggle, p.del]) v.hidden = !has;
