@@ -1979,6 +1979,7 @@ static void PresentCompactMenu(UIViewController *vc, UIButton *anchor, UIMenu *m
     anchor.frame = CGRectMake(CGRectGetMidX(r), CGRectGetMidY(r), 1, 1);
     [host bringSubviewToFront:anchor];
     anchor.menu = m;
+    if (@available(iOS 16.0, *)) anchor.preferredMenuElementOrder = UIContextMenuConfigurationElementOrderFixed;   // keep item 1 at the top, even when the menu opens upward
     @try { ((void (*)(id, SEL, CGPoint))objc_msgSend)(ci, sel, CGPointMake(0.5, 0.5)); }
     @catch (id e) { PresentMenuSheet(vc, m, src); }
 }

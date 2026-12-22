@@ -1,6 +1,6 @@
 Package: com.stefanncm.reflex
 Name: Reflex
-Version: 1.7.3
+Version: 1.7.4
 Architecture: iphoneos-arm64e
 Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
 Maintainer: stefanncm
