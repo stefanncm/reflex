@@ -10,7 +10,10 @@ Record your touches and replay them with one tap, like **FRep (Finger Replayer)*
 - Records **every touch** with its timing: taps, swipes, long presses, several fingers
 - **Repeat** (a number of times or until stopped), **speed**, pause between repeats, start delay
 - Records per app, or for all apps
-- **Touch editor**: move a touch on a picture of the screen, change its start time, delete it, halve or double the pauses
+- **Scripts made of steps**, named as you like: taps and swipes (as recorded), **image checks** ("if this is on screen: tap it / go to a label / stop, otherwise …"), **labels**, **go to** (with a limit, for loops like "repeat while this image is still shown"), **waits**
+- **Screenshot mode** on the console (📷, past New Recording): take screenshots while you play, then turn them into taps and image checks in the app
+- **+** to start an empty script; reorder, duplicate and delete steps
+- **Zoomable picture editor**: pinch to zoom, tap to place a touch exactly, drag to draw the image box
 - **Image matching**: before a touch, wait until the screen shows an image (at the same place or anywhere) and touch where it was found; if it isn't found: stop, skip the touch or continue
 - Stop a replay by touching the screen or pressing a button
 - Recording modes **Simple** and **Till Gap**, Edit after Recording, restricted apps

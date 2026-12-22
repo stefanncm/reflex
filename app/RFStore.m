@@ -42,7 +42,11 @@
     if (!rid.length) return;
     NSString *dir = [self dirFor:rid];
     [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSData *json = [NSJSONSerialization dataWithJSONObject:record options:0 error:nil];
+    NSMutableDictionary *r = [record mutableCopy];
+    if (!r[@"steps"]) r[@"steps"] = RFStepsOf(record);
+    [r removeObjectForKey:@"strokes"];
+    r[@"version"] = @2;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:r options:0 error:nil];
     [json writeToFile:[dir stringByAppendingPathComponent:@"record.json"] atomically:YES];
     notify_post(RF_NOTIFY_RECORDS);
 }
@@ -141,7 +145,7 @@
     if (scoped) [url stopAccessingSecurityScopedResource];
     if (rc != 0) { if (error) *error = [NSString stringWithFormat:@"Not a Reflex record (%s).", err]; return nil; }
     NSMutableDictionary *r = [self readRecordAt:tmp];
-    if (!r || ![r[@"strokes"] isKindOfClass:NSArray.class]) {
+    if (!r || !([r[@"strokes"] isKindOfClass:NSArray.class] || [r[@"steps"] isKindOfClass:NSArray.class])) {
         [NSFileManager.defaultManager removeItemAtPath:tmp error:nil];
         if (error) *error = @"This file has no Reflex record in it.";
         return nil;
@@ -162,19 +166,50 @@
 
 + (double)durationOf:(NSDictionary *)stroke { return [[stroke[@"points"] lastObject][0] doubleValue]; }
 
-+ (NSString *)kindOf:(NSDictionary *)stroke {
-    NSArray *pts = stroke[@"points"];
++ (NSString *)kindOf:(NSDictionary *)step {
+    NSString *type = step[@"type"] ?: @"touch";
+    if ([type isEqualToString:@"if"]) return @"Image Check";
+    if ([type isEqualToString:@"label"]) return @"Label";
+    if ([type isEqualToString:@"goto"]) return @"Go To";
+    if ([type isEqualToString:@"wait"]) return @"Wait";
+    if ([type isEqualToString:@"screen"]) return @"Screenshot";
+    NSArray *pts = step[@"points"];
     if (!pts.count) return @"Touch";
     double x0 = [pts[0][1] doubleValue], y0 = [pts[0][2] doubleValue], dist = 0;
     for (NSArray *p in pts) dist = MAX(dist, hypot([p[1] doubleValue] - x0, ([p[2] doubleValue] - y0) * 2.1));
-    double dur = [self durationOf:stroke];
-    if (dist < 0.025) return dur >= 0.45 ? @"Long press" : @"Tap";
+    double dur = [self durationOf:step];
+    if (dist < 0.025) return dur >= 0.45 ? @"Long Press" : @"Tap";
     return @"Swipe";
 }
 
 + (double)lengthOf:(NSDictionary *)record {
-    double end = 0;
-    for (NSDictionary *s in record[@"strokes"]) end = MAX(end, [s[@"start"] doubleValue] + [self durationOf:s]);
+    double t = 0, end = 0;
+    for (NSDictionary *s in RFStepsOf(record)) {
+        t += [s[@"delay"] doubleValue];
+        if ([s[@"type"] isEqualToString:@"wait"]) t += [s[@"seconds"] doubleValue];
+        end = MAX(end, t + [self durationOf:s]);
+    }
     return end;
+}
+
++ (NSArray<NSString *> *)shotsIn:(NSString *)rid {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:[self dirFor:rid] error:nil])
+        if ([f.pathExtension.lowercaseString isEqualToString:@"jpg"]) [out addObject:f];
+    [out sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) { return [a compare:b options:NSNumericSearch]; }];
+    return out;
+}
+
++ (UIImage *)thumbFor:(NSString *)rid shot:(NSString *)shot {
+    static NSCache *cache;
+    if (!cache) cache = [NSCache new];
+    if (!shot) return nil;
+    NSString *path = [[self dirFor:rid] stringByAppendingPathComponent:shot];
+    UIImage *t = [cache objectForKey:path];
+    if (t) return t;
+    UIImage *full = [UIImage imageWithContentsOfFile:path];
+    t = [full preparingThumbnailOfSize:CGSizeMake(80, 80 * full.size.height / MAX(1, full.size.width))];
+    if (t) [cache setObject:t forKey:path];
+    return t;
 }
 @end

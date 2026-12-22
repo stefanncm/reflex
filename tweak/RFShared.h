@@ -54,21 +54,57 @@ static inline NSDictionary *RFLoadSettings(void) {
 
 static inline NSString *RFPageName(NSInteger p) { return p == RFPageSub ? @"Sub" : p == RFPageBack ? @"Back" : @"Main"; }
 
-/* record.json
+// Image condition / If: what to do
+enum { RFFailGoto = 3 };
+
+/* record.json (version 2: a list of steps, run one after the other)
 {
-  "version": 1,
+  "version": 2,
   "id": "UUID", "label": "Rec 1",
   "app": "bundle id" ("com.apple.springboard" = Home Screen), "appName": "Safari",
-  "scope": 0 (this app) | 1 (all apps),
-  "page": 0|1|2, "repeat": 1 (0 = until stopped), "interval": 0.0 (s between repeats),
-  "speed": 1.0, "created": 1766000000,
+  "scope": 0 (this app) | 1 (all apps), "page": 0|1|2,
+  "repeat": 1 (0 = until stopped), "interval": 0.0 (s between repeats), "speed": 1.0, "created": 1766000000,
   "screen": [w, h] (points, portrait),
-  "strokes": [
-    { "start": 0.52,                       // s from the start of the record
-      "points": [[0, x, y], [0.016, x, y], ...],   // [s from stroke start, x, y], x/y 0..1 of the portrait screen
-      "shot": "shot_0.jpg",                // optional: the screen when the stroke started
-      "cond": { "on": true, "rect": [x, y, w, h] (0..1), "search": false, "threshold": 0.9,
-                "timeout": 5, "tapFound": true, "fail": 0 } }
+  "steps": [
+    every step: "type", "name" (optional), "delay" (s after the previous step started), "shot" (optional screen picture)
+    { "type": "touch", "points": [[0, x, y], [0.016, x, y], ...],   // [s from the touch's start, x, y], 0..1 of the portrait screen
+      "cond": { "on": true, "rect": [x, y, w, h], "search": false, "threshold": 0.9, "timeout": 5,
+                "tapFound": true, "fail": 0 stop | 1 skip | 2 continue | 3 go to, "failLabel": "name" } },
+    { "type": "if", "rect": [x, y, w, h], "search": true, "threshold": 0.9, "timeout": 3,
+      "found":   { "do": "next" | "tap" | "goto" | "stop", "label": "name" },
+      "missing": { "do": "next" | "goto" | "stop", "label": "name" },
+      "max": 0 (how often it may jump; 0 = no limit) },
+    { "type": "label", "name": "loop" },
+    { "type": "goto", "label": "loop", "max": 0 },
+    { "type": "wait", "seconds": 2 },
+    { "type": "screen" }          // a screenshot taken with the console's camera, to be turned into a step
   ]
 }
-*/
+Version 1 records ("strokes" with absolute "start" times) are turned into touch steps when read. */
+
+// Steps of a record (converting a version 1 record). Mutable, deep.
+static inline NSMutableArray *RFStepsOf(NSDictionary *record) {
+    id steps = record[@"steps"];
+    if ([steps isKindOfClass:NSArray.class]) {
+        NSData *d = [NSJSONSerialization dataWithJSONObject:steps options:0 error:nil];
+        id m = d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
+        return [m isKindOfClass:NSMutableArray.class] ? m : [NSMutableArray array];
+    }
+    NSArray *strokes = [record[@"strokes"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"start"] ?: @0 compare:b[@"start"] ?: @0];
+    }];
+    NSMutableArray *out = [NSMutableArray array];
+    double prev = 0;
+    for (NSDictionary *st in strokes) {
+        double start = [st[@"start"] doubleValue];
+        NSMutableDictionary *step = [NSMutableDictionary dictionary];
+        step[@"type"] = @"touch";
+        step[@"delay"] = @(round((start - prev) * 1000) / 1000);
+        step[@"points"] = [st[@"points"] mutableCopy] ?: [NSMutableArray array];
+        if (st[@"shot"]) step[@"shot"] = st[@"shot"];
+        if ([st[@"cond"] isKindOfClass:NSDictionary.class]) step[@"cond"] = [st[@"cond"] mutableCopy];
+        [out addObject:step];
+        prev = start;
+    }
+    return out;
+}

@@ -25,6 +25,8 @@
 + (NSString *)importFile:(NSURL *)url error:(NSString **)error;   // returns the new record id
 // helpers
 + (double)durationOf:(NSDictionary *)stroke;
-+ (NSString *)kindOf:(NSDictionary *)stroke;    // Tap, Long press, Swipe
++ (NSString *)kindOf:(NSDictionary *)step;      // Tap, Long Press, Swipe, Image Check, Label, Go To, Wait, Screenshot
 + (double)lengthOf:(NSDictionary *)record;      // seconds
++ (NSArray<NSString *> *)shotsIn:(NSString *)rid;  // screen pictures saved in a record
++ (UIImage *)thumbFor:(NSString *)rid shot:(NSString *)shot;
 @end

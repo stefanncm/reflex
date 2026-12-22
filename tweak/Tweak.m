@@ -347,6 +347,9 @@ static CGRect ConsoleRectFixed(void);    // console in portrait screen points
 
 #pragma mark - Player
 
+// Runs a record's steps one after the other. Touches are queued on a small scheduler, so a touch can
+// still be moving while the next step starts (several fingers, as recorded). Image checks wait while
+// the queued touches keep playing.
 @interface RFPlayer : NSObject
 @property (atomic) BOOL running;
 @property (atomic) BOOL stopRequested;
@@ -355,15 +358,15 @@ static CGRect ConsoleRectFixed(void);    // console in portrait screen points
 
 static RFPlayer *gPlayer;
 
-typedef struct { double t; int stroke; int kind; int pt; } RFEv;   // kind 0 down, 1 move, 2 up
-static int EvCompare(const void *a, const void *b) {
-    const RFEv *x = a, *y = b;
-    if (x->t < y->t) return -1;
-    if (x->t > y->t) return 1;
-    return x->kind == y->kind ? x->stroke - y->stroke : y->kind - x->kind; // ups first at the same time
+typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 0 down, 1 move, 2 up
+
+@implementation RFPlayer {
+    RFQEv *_q; int _qn, _qcap;          // queued touch events, sorted by time
+    RFFinger _active[10]; int _activeSid[10]; int _nActive;
+    int _nextSid;
+    double _speed;
 }
 
-@implementation RFPlayer
 - (void)playRecord:(NSDictionary *)rec dir:(NSString *)dir {
     if (self.running) return;
     self.running = YES;
@@ -375,125 +378,173 @@ static int EvCompare(const void *a, const void *b) {
     [t start];
 }
 
-- (BOOL)waitUntil:(uint64_t)deadline {
+#pragma mark scheduler
+- (void)enqueue:(RFQEv)e {
+    if (_qn == _qcap) { _qcap = _qcap ? _qcap * 2 : 256; _q = realloc(_q, sizeof(RFQEv) * _qcap); }
+    int i = _qn++;
+    while (i > 0 && _q[i - 1].t > e.t) { _q[i] = _q[i - 1]; i--; }
+    _q[i] = e;
+}
+- (void)apply:(RFQEv)e {
+    if (e.kind == 0) {
+        if (_nActive >= 10) return;
+        int finger = 0;
+        for (BOOL used = YES; used; ) { used = NO; for (int a = 0; a < _nActive; a++) if (_active[a].finger == finger) { used = YES; finger++; } }
+        _active[_nActive] = (RFFinger){ finger, e.x, e.y, kMaskRange | kMaskTouch | kMaskIdentity, YES };
+        _activeSid[_nActive++] = e.sid;
+    } else {
+        int a = 0;
+        while (a < _nActive && _activeSid[a] != e.sid) a++;
+        if (a == _nActive) return;
+        _active[a].x = e.x; _active[a].y = e.y;
+        if (e.kind == 1) _active[a].mask = kMaskPosition;
+        else { _active[a].mask = kMaskRange | kMaskTouch | kMaskIdentity; _active[a].touch = NO; }
+    }
+    SendFrame(_active, _nActive);
+    int w = 0;
+    for (int a = 0; a < _nActive; a++) {
+        if (!_active[a].touch) continue;
+        _active[a].mask = 0;
+        _active[w] = _active[a]; _activeSid[w] = _activeSid[a]; w++;
+    }
+    _nActive = w;
+}
+// Plays queued touches until `deadline`. NO if stopped.
+- (BOOL)pumpUntil:(uint64_t)deadline {
     while (!self.stopRequested) {
         uint64_t now = mach_absolute_time();
+        if (_qn && _q[0].t <= now) {
+            RFQEv e = _q[0];
+            memmove(_q, _q + 1, sizeof(RFQEv) * (--_qn));
+            [self apply:e];
+            continue;
+        }
         if (now >= deadline) return YES;
+        uint64_t next = deadline;
+        if (_qn && _q[0].t < next) next = _q[0].t;
         uint64_t step = SecToMach(0.05);
-        mach_wait_until(deadline - now > step ? now + step : deadline);
+        mach_wait_until(next - now > step ? now + step : next);
     }
     return NO;
 }
+- (void)liftAll {
+    _qn = 0;
+    if (!_nActive) return;
+    for (int a = 0; a < _nActive; a++) { _active[a].touch = NO; _active[a].mask = kMaskRange | kMaskTouch | kMaskIdentity; }
+    SendFrame(_active, _nActive);
+    _nActive = 0;
+}
+- (void)scheduleTouch:(NSArray *)points at:(uint64_t)start dx:(double)dx dy:(double)dy {
+    int sid = ++_nextSid;
+    for (NSUInteger p = 0; p < points.count; p++) {
+        NSArray *pt = points[p];
+        double x = MIN(1, MAX(0, [pt[1] doubleValue] + dx)), y = MIN(1, MAX(0, [pt[2] doubleValue] + dy));
+        [self enqueue:(RFQEv){ start + SecToMach([pt[0] doubleValue] / _speed), sid, p == 0 ? 0 : 1, x, y }];
+    }
+    NSArray *last = points.lastObject;
+    if (last) {
+        double x = MIN(1, MAX(0, [last[1] doubleValue] + dx)), y = MIN(1, MAX(0, [last[2] doubleValue] + dy));
+        [self enqueue:(RFQEv){ start + SecToMach([last[0] doubleValue] / _speed + 0.008), sid, 2, x, y }];
+    }
+}
+// Waits for an image (up to its timeout) while queued touches keep playing.
+- (RFMatchOut)waitForImage:(NSDictionary *)c shot:(NSString *)shotPath {
+    double timeout = c[@"timeout"] ? [c[@"timeout"] doubleValue] : 5;
+    uint64_t began = mach_absolute_time();
+    RFMatchOut m = {NO, 0, 0, 0};
+    while (!self.stopRequested) {
+        m = CheckImage(c, shotPath);
+        if (m.found || MachToSec(mach_absolute_time() - began) >= timeout) break;
+        [self pumpUntil:mach_absolute_time() + SecToMach(0.25)];
+    }
+    return m;
+}
 
+#pragma mark run
 - (void)run:(NSDictionary *)rec dir:(NSString *)dir {
-    NSArray *strokes = rec[@"strokes"];
-    double speed = MAX(0.05, rec[@"speed"] ? [rec[@"speed"] doubleValue] : 1.0);
+    NSArray *steps = RFStepsOf(rec);
+    _speed = MAX(0.05, rec[@"speed"] ? [rec[@"speed"] doubleValue] : 1.0);
     NSInteger repeat = rec[@"repeat"] ? [rec[@"repeat"] integerValue] : 1;
     double interval = [rec[@"interval"] doubleValue];
-    Log(@"play '%@': %lu strokes, repeat %ld, speed %.2f", rec[@"label"], (unsigned long)strokes.count, (long)repeat, speed);
-
-    // events of one run
-    int nEv = 0;
-    for (NSDictionary *s in strokes) nEv += (int)[s[@"points"] count] + 1;
-    RFEv *ev = calloc(MAX(1, nEv), sizeof(RFEv));
-    int k = 0;
-    for (int si = 0; si < (int)strokes.count; si++) {
-        NSDictionary *s = strokes[si];
-        NSArray *pts = s[@"points"];
-        double start = [s[@"start"] doubleValue];
-        for (int p = 0; p < (int)pts.count; p++)
-            ev[k++] = (RFEv){ start + [pts[p][0] doubleValue], si, p == 0 ? 0 : 1, p };
-        if (pts.count) ev[k++] = (RFEv){ start + [pts.lastObject[0] doubleValue] + 0.008, si, 2, (int)pts.count - 1 };
-    }
-    nEv = k;
-    qsort(ev, nEv, sizeof(RFEv), EvCompare);
-
-    int nStrokes = (int)strokes.count;
-    double *offX = calloc(MAX(1, nStrokes), sizeof(double)), *offY = calloc(MAX(1, nStrokes), sizeof(double));
-    BOOL *skip = calloc(MAX(1, nStrokes), sizeof(BOOL));
-    int *fingerOf = calloc(MAX(1, nStrokes), sizeof(int));
-    RFFinger active[10];
-    int nActive = 0;
-    int *activeStroke = calloc(10, sizeof(int));
+    Log(@"play '%@': %lu steps, repeat %ld, speed %.2f", rec[@"label"], (unsigned long)steps.count, (long)repeat, _speed);
+    NSMutableDictionary<NSString *, NSNumber *> *labels = [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < steps.count; i++)
+        if ([steps[i][@"type"] isEqualToString:@"label"] && [steps[i][@"name"] length]) labels[steps[i][@"name"]] = @(i);
 
     double delay = D(@"startDelay");
-    if (delay > 0 && ![self waitUntil:mach_absolute_time() + SecToMach(delay)]) goto finish;
+    if (delay > 0) [self pumpUntil:mach_absolute_time() + SecToMach(delay)];
 
     for (NSInteger run = 0; (repeat <= 0 || run < repeat) && !self.stopRequested; run++) {
-        memset(offX, 0, sizeof(double) * MAX(1, nStrokes));
-        memset(offY, 0, sizeof(double) * MAX(1, nStrokes));
-        memset(skip, 0, sizeof(BOOL) * MAX(1, nStrokes));
-        uint64_t t0 = mach_absolute_time();
-        double shift = 0;   // time spent waiting for images
-        for (int i = 0; i < nEv && !self.stopRequested; i++) {
-            RFEv e = ev[i];
-            NSDictionary *s = strokes[e.stroke];
-            if (e.kind == 0) {
-                // image condition before the stroke
-                NSDictionary *cond = s[@"cond"];
-                if ([cond[@"on"] boolValue] && s[@"shot"]) {
-                    if (![self waitUntil:t0 + SecToMach(e.t / speed + shift)]) break;
-                    double timeout = cond[@"timeout"] ? [cond[@"timeout"] doubleValue] : 5;
-                    uint64_t began = mach_absolute_time();
-                    RFMatchOut m = {NO, 0, 0, 0};
-                    do {
-                        m = CheckImage(cond, [dir stringByAppendingPathComponent:s[@"shot"]]);
-                        if (m.found || self.stopRequested) break;
-                        if (MachToSec(mach_absolute_time() - began) >= timeout) break;
-                        [self waitUntil:mach_absolute_time() + SecToMach(0.25)];
-                    } while (!self.stopRequested);
-                    shift += MachToSec(mach_absolute_time() - began);
-                    Log(@"stroke %d image: %@ (score %.3f, moved %.3f, %.3f)", e.stroke, m.found ? @"found" : @"not found", m.score, m.dx, m.dy);
-                    if (!m.found) {
-                        int fail = [cond[@"fail"] intValue];
+        NSMutableDictionary<NSNumber *, NSNumber *> *jumps = [NSMutableDictionary dictionary];   // step -> times it jumped
+        uint64_t last = mach_absolute_time();   // when the previous step started
+        NSInteger pc = 0, executed = 0;
+        while (pc < (NSInteger)steps.count && !self.stopRequested) {
+            if (++executed > 100000) { Log(@"stopped: too many steps (endless loop?)"); self.stopRequested = YES; break; }
+            NSDictionary *st = steps[pc];
+            NSString *type = st[@"type"];
+            NSString *name = [st[@"name"] length] ? st[@"name"] : [NSString stringWithFormat:@"#%ld", (long)pc + 1];
+            uint64_t start = last + SecToMach([st[@"delay"] doubleValue] / _speed);
+            if (![self pumpUntil:start]) break;
+            last = MAX(start, mach_absolute_time());
+            NSString *shot = st[@"shot"] ? [dir stringByAppendingPathComponent:st[@"shot"]] : nil;
+            NSInteger nextPc = pc + 1;
+
+            // jump to a label, at most `max` times from this step (0 = no limit)
+            NSInteger (^jumpTo)(NSString *, NSInteger) = ^NSInteger(NSString *label, NSInteger maxTimes) {
+                NSNumber *target = labels[label ?: @""];
+                if (!target) { Log(@"%@: no label '%@'", name, label); return pc + 1; }
+                NSInteger done = [jumps[@(pc)] integerValue];
+                if (maxTimes > 0 && done >= maxTimes) return pc + 1;
+                jumps[@(pc)] = @(done + 1);
+                return target.integerValue;
+            };
+
+            if ([type isEqualToString:@"touch"]) {
+                NSDictionary *c = st[@"cond"];
+                double dx = 0, dy = 0;
+                BOOL skipTouch = NO;
+                if ([c[@"on"] boolValue] && shot) {
+                    RFMatchOut m = [self waitForImage:c shot:shot];
+                    Log(@"%@: image %@ (%.3f)", name, m.found ? @"found" : @"not found", m.score);
+                    if (m.found) {
+                        if ([c[@"search"] boolValue] && [c[@"tapFound"] boolValue]) { dx = m.dx; dy = m.dy; }
+                    } else {
+                        int fail = [c[@"fail"] intValue];
                         if (fail == RFFailStop) { self.stopRequested = YES; break; }
-                        if (fail == RFFailSkip) { skip[e.stroke] = YES; continue; }
-                    } else if ([cond[@"tapFound"] boolValue] || [cond[@"search"] boolValue]) {
-                        offX[e.stroke] = m.dx; offY[e.stroke] = m.dy;
+                        if (fail == RFFailSkip) skipTouch = YES;
+                        if (fail == RFFailGoto) { skipTouch = YES; nextPc = jumpTo(c[@"failLabel"], 0); }
                     }
+                    last = mach_absolute_time();
                 }
+                if (!skipTouch) [self scheduleTouch:st[@"points"] at:last dx:dx dy:dy];
+            } else if ([type isEqualToString:@"if"]) {
+                RFMatchOut m = shot ? [self waitForImage:st shot:shot] : (RFMatchOut){NO, 0, 0, 0};
+                last = mach_absolute_time();
+                NSDictionary *br = m.found ? st[@"found"] : st[@"missing"];
+                NSString *what = br[@"do"] ?: @"next";
+                Log(@"%@: image %@ (%.3f) -> %@", name, m.found ? @"found" : @"not found", m.score, what);
+                if ([what isEqualToString:@"stop"]) { self.stopRequested = YES; break; }
+                if ([what isEqualToString:@"tap"] && m.found) {
+                    NSArray *r = st[@"rect"];
+                    double cx = [r[0] doubleValue] + [r[2] doubleValue] / 2, cy = [r[1] doubleValue] + [r[3] doubleValue] / 2;
+                    [self scheduleTouch:@[@[@0, @(cx), @(cy)], @[@0.08, @(cx), @(cy)]] at:last dx:m.dx dy:m.dy];
+                }
+                if ([what isEqualToString:@"goto"]) nextPc = jumpTo(br[@"label"], [st[@"max"] integerValue]);
+            } else if ([type isEqualToString:@"goto"]) {
+                nextPc = jumpTo(st[@"label"], [st[@"max"] integerValue]);
+            } else if ([type isEqualToString:@"wait"]) {
+                [self pumpUntil:last + SecToMach([st[@"seconds"] doubleValue] / _speed)];
+                last = mach_absolute_time();
             }
-            if (skip[e.stroke]) continue;
-            if (![self waitUntil:t0 + SecToMach(e.t / speed + shift)]) break;
-            NSArray *pt = s[@"points"][e.pt];
-            double x = [pt[1] doubleValue] + offX[e.stroke], y = [pt[2] doubleValue] + offY[e.stroke];
-            x = MIN(1, MAX(0, x)); y = MIN(1, MAX(0, y));
-            if (e.kind == 0) {
-                if (nActive >= 10) continue;
-                int finger = 0;   // lowest free finger number
-                for (BOOL used = YES; used; ) { used = NO; for (int a = 0; a < nActive; a++) if (active[a].finger == finger) { used = YES; finger++; } }
-                fingerOf[e.stroke] = finger;
-                active[nActive] = (RFFinger){ finger, x, y, kMaskRange | kMaskTouch | kMaskIdentity, YES };
-                activeStroke[nActive++] = e.stroke;
-            } else {
-                int a = 0;
-                while (a < nActive && activeStroke[a] != e.stroke) a++;
-                if (a == nActive) continue;
-                active[a].x = x; active[a].y = y;
-                if (e.kind == 1) active[a].mask = kMaskPosition;
-                else { active[a].mask = kMaskRange | kMaskTouch | kMaskIdentity; active[a].touch = NO; }
-            }
-            SendFrame(active, nActive);
-            // fingers that lifted leave; the others report "no change" next time
-            int w = 0;
-            for (int a = 0; a < nActive; a++) {
-                if (!active[a].touch) continue;
-                active[a].mask = 0;
-                active[w] = active[a]; activeStroke[w] = activeStroke[a]; w++;
-            }
-            nActive = w;
+            // "label" and "screen" do nothing
+            pc = nextPc;
         }
-        // lift whatever is still down
-        if (nActive) {
-            for (int a = 0; a < nActive; a++) { active[a].touch = NO; active[a].mask = kMaskRange | kMaskTouch | kMaskIdentity; }
-            SendFrame(active, nActive);
-            nActive = 0;
-        }
+        if (!self.stopRequested) [self pumpUntil:_qn ? _q[_qn - 1].t + SecToMach(0.02) : 0];   // let the last touches finish
+        [self liftAll];
         if (self.stopRequested) break;
-        if ((repeat <= 0 || run + 1 < repeat) && interval > 0 && ![self waitUntil:mach_absolute_time() + SecToMach(interval / speed)]) break;
+        if ((repeat <= 0 || run + 1 < repeat) && interval > 0 && ![self pumpUntil:mach_absolute_time() + SecToMach(interval / _speed)]) break;
     }
-finish:
-    free(ev); free(offX); free(offY); free(skip); free(fingerOf); free(activeStroke);
+    [self liftAll];
     Log(@"play '%@' ended%@", rec[@"label"], self.stopRequested ? @" (stopped)" : @"");
     self.running = NO;
     dispatch_async(dispatch_get_main_queue(), ^{ ConsoleSetMode(0); });
@@ -634,14 +685,14 @@ static void StopRecording(BOOL save) {
     }
     CGRect fixed = UIScreen.mainScreen.fixedCoordinateSpace.bounds;
     NSDictionary *rec = @{
-        @"version": @1, @"id": rid, @"label": [NSString stringWithFormat:@"Rec %ld", (long)count],
+        @"version": @2, @"id": rid, @"label": [NSString stringWithFormat:@"Rec %ld", (long)count],
         @"app": gRecApp ?: RF_HOME_ID, @"appName": gRecAppName ?: @"", @"scope": @0, @"page": @(RFPageMain),
         @"repeat": @1, @"interval": @0, @"speed": @1.0, @"created": @((long long)NSDate.date.timeIntervalSince1970),
-        @"screen": @[@(fixed.size.width), @(fixed.size.height)], @"strokes": outStrokes,
+        @"screen": @[@(fixed.size.width), @(fixed.size.height)], @"steps": RFStepsOf(@{@"strokes": outStrokes}),
     };
     NSData *json = [NSJSONSerialization dataWithJSONObject:rec options:0 error:nil];
     [json writeToFile:[dir stringByAppendingPathComponent:@"record.json"] atomically:YES];
-    Log(@"saved '%@' (%lu strokes) for %@", rec[@"label"], (unsigned long)outStrokes.count, gRecApp);
+    Log(@"saved '%@' (%lu touches) for %@", rec[@"label"], (unsigned long)outStrokes.count, gRecApp);
     LoadRecords();
     ConsoleSelectRecord(rid);
     ConsoleRefresh();
@@ -829,6 +880,7 @@ static RFConsoleController *gConsole;
         if (mine && [r[@"page"] integerValue] == self.page) [items addObject:r];
     }
     [items addObject:@{@"id": @"rec", @"label": @"New\nRecording"}];
+    [items addObject:@{@"id": @"shot", @"label": @"Screen-\nshot"}];
     self.items = items;
     NSString *sel = self.selected[gFrontApp];
     self.index = 0;
@@ -840,13 +892,17 @@ static RFConsoleController *gConsole;
     BOOL rec = [it[@"id"] isEqualToString:@"rec"];
     self.label.text = it[@"label"] ?: @"";
     self.pageLabel.text = RFPageName(self.page).uppercaseString;
-    self.countLabel.text = self.items.count > 1 ? [NSString stringWithFormat:@"%ld/%lu", (long)self.index + 1, (unsigned long)self.items.count - 1] : @"";
+    NSUInteger nRec = self.items.count >= 2 ? self.items.count - 2 : 0;
+    self.countLabel.text = nRec && self.index < (NSInteger)nRec ? [NSString stringWithFormat:@"%ld/%lu", (long)self.index + 1, (unsigned long)nRec] : @"";
     if (self.mode == 1) {
         self.label.text = @"Recording…";
         self.action.text = @"■";
         self.action.textColor = [UIColor colorWithRed:1 green:0.3 blue:0.3 alpha:1];
     } else if (self.mode == 2) {
         self.action.text = @"■";
+        self.action.textColor = UIColor.whiteColor;
+    } else if ([it[@"id"] isEqualToString:@"shot"]) {
+        self.action.text = @"📷";
         self.action.textColor = UIColor.whiteColor;
     } else {
         self.action.text = rec ? @"●" : @"▶";
@@ -874,12 +930,62 @@ static RFConsoleController *gConsole;
     NSDictionary *it = self.index < (NSInteger)self.items.count ? self.items[self.index] : nil;
     if (!it) return;
     if ([it[@"id"] isEqualToString:@"rec"]) StartRecording();
+    else if ([it[@"id"] isEqualToString:@"shot"]) [self takeScreenshot];
     else PlayRecord(it[@"id"]);
+}
+// Screenshot mode: the screen (without the console) is added as a step to this app's "Screens" record,
+// to be turned into taps and image checks in the Reflex app.
+- (void)takeScreenshot {
+    if (self.mode) return;
+    gWindow.alpha = 0;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CGImageRef img = CaptureScreen();
+        gWindow.alpha = MIN(1, MAX(0.2, D(@"consoleAlpha") ?: 0.75));
+        if (!img) { self.label.text = @"No picture"; return; }
+        NSMutableDictionary *st = [[NSDictionary dictionaryWithContentsOfFile:RF_STATE] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *drafts = [st[@"screens"] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSString *rid = drafts[gFrontApp];
+        NSString *dir = rid ? [RF_RECORDS stringByAppendingPathComponent:rid] : nil;
+        NSData *data = dir ? [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"record.json"]] : nil;
+        NSMutableDictionary *rec = data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil] : nil;
+        if (![rec isKindOfClass:NSMutableDictionary.class]) {
+            rid = NSUUID.UUID.UUIDString;
+            dir = [RF_RECORDS stringByAppendingPathComponent:rid];
+            [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            NSDateFormatter *f = [NSDateFormatter new];
+            f.dateFormat = @"d MMM HH:mm";
+            CGRect fixed = UIScreen.mainScreen.fixedCoordinateSpace.bounds;
+            rec = [@{@"version": @2, @"id": rid, @"label": [@"Screens " stringByAppendingString:[f stringFromDate:NSDate.date]],
+                     @"app": gFrontApp, @"appName": gFrontName ?: @"", @"scope": @0, @"page": @(RFPageMain), @"repeat": @1,
+                     @"interval": @0, @"speed": @1.0, @"created": @((long long)NSDate.date.timeIntervalSince1970),
+                     @"screen": @[@(fixed.size.width), @(fixed.size.height)], @"steps": [NSMutableArray array]} mutableCopy];
+            drafts[gFrontApp] = rid;
+            st[@"screens"] = drafts;
+            [st writeToFile:RF_STATE atomically:YES];
+        }
+        NSMutableArray *steps = RFStepsOf(rec);
+        NSString *name = nil;
+        for (int n = 0; !name || [NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:name]]; n++)
+            name = [NSString stringWithFormat:@"screen_%d.jpg", n];
+        NSData *jpg = UIImageJPEGRepresentation([UIImage imageWithCGImage:img], 0.85);
+        CGImageRelease(img);
+        if (![jpg writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]) { self.label.text = @"Not saved"; return; }
+        [steps addObject:@{@"type": @"screen", @"name": [NSString stringWithFormat:@"Screen %lu", (unsigned long)steps.count + 1], @"delay": @1.0, @"shot": name}];
+        rec[@"steps"] = steps;
+        [rec removeObjectForKey:@"strokes"];
+        [[NSJSONSerialization dataWithJSONObject:rec options:0 error:nil] writeToFile:[dir stringByAppendingPathComponent:@"record.json"] atomically:YES];
+        Log(@"screenshot %lu saved to '%@'", (unsigned long)steps.count, rec[@"label"]);
+        LoadRecords();
+        notify_post(RF_NOTIFY_RECORDS);
+        self.label.text = [NSString stringWithFormat:@"Saved %lu", (unsigned long)steps.count];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self reload]; });
+    });
 }
 - (void)openEditor:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan || self.mode) return;
     NSDictionary *it = self.index < (NSInteger)self.items.count ? self.items[self.index] : nil;
-    NSString *url = [it[@"id"] isEqualToString:@"rec"] || !it ? @"reflex://" : [@"reflex://record/" stringByAppendingString:it[@"id"]];
+    BOOL special = !it || [it[@"id"] isEqualToString:@"rec"] || [it[@"id"] isEqualToString:@"shot"];
+    NSString *url = special ? @"reflex://" : [@"reflex://record/" stringByAppendingString:it[@"id"]];
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil];
 }
 - (void)move:(UIPanGestureRecognizer *)g {
@@ -936,7 +1042,7 @@ static void ConsoleRefresh(void) {
     BOOL busy = gRecording || gPlayer.running;
     int mode = [gSettings[@"consoleMode"] intValue];
     BOOL restricted = [gSettings[@"restricted"] containsObject:gFrontApp] || [gFrontApp isEqualToString:RF_APP_ID];
-    BOOL hasRecords = gConsole.items.count > 1;
+    BOOL hasRecords = gConsole.items.count > 2;
     for (NSDictionary *r in gRecords) if ([r[@"app"] isEqualToString:gFrontApp] || [r[@"scope"] intValue] == 1) hasRecords = YES;
     BOOL show = S(@"enabled") && S(@"consoleVisible") && !IsLocked() && !restricted && mode != RFConsoleHidden && (mode == RFConsoleAlways || hasRecords);
     gWindow.hidden = !(show || busy);

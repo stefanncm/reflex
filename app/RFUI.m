@@ -291,216 +291,540 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 }
 @end
 
-#pragma mark - Touch editor
+#pragma mark - Zoomable picture editor
 
-// Shows the screen saved when the touch started, with its path and the image box.
-@interface RFPreview : UIView
-@property (nonatomic, strong) UIImageView *imageView;
-@property (nonatomic, strong) CAShapeLayer *path, *box;
-@property (nonatomic, strong) NSDictionary *stroke;
-@property (nonatomic) CGSize screen;   // points, portrait
-@property (nonatomic, copy) void (^moved)(double dx, double dy, BOOL done);
+// Full-screen editor for a step's screen picture. Pinch / two fingers to zoom and move around.
+// One finger edits: in "point" mode a tap (or drag) places the touch, in "box" mode a drag draws the box.
+@interface RFOverlay : UIView
+@property (nonatomic, copy) NSArray *points;     // [[t, x, y], ...] 0..1
+@property (nonatomic, copy) NSArray *rect;       // [x, y, w, h] 0..1
+@property (nonatomic) CGFloat zoom;
+@end
+@implementation RFOverlay
+- (void)drawRect:(CGRect)r {
+    CGSize b = self.bounds.size;
+    CGFloat lw = 3 / MAX(1, self.zoom);
+    if (self.rect.count == 4) {
+        CGRect rr = CGRectMake([self.rect[0] doubleValue] * b.width, [self.rect[1] doubleValue] * b.height,
+                               [self.rect[2] doubleValue] * b.width, [self.rect[3] doubleValue] * b.height);
+        UIBezierPath *p = [UIBezierPath bezierPathWithRect:rr];
+        [[UIColor colorWithRed:1 green:0.8 blue:0 alpha:0.18] setFill];
+        [p fill];
+        p.lineWidth = lw;
+        CGFloat dash[] = {6 / MAX(1, self.zoom), 4 / MAX(1, self.zoom)};
+        [p setLineDash:dash count:2 phase:0];
+        [UIColor.systemYellowColor setStroke];
+        [p stroke];
+    }
+    if (self.points.count) {
+        UIBezierPath *p = [UIBezierPath bezierPath];
+        for (NSUInteger i = 0; i < self.points.count; i++) {
+            CGPoint q = CGPointMake([self.points[i][1] doubleValue] * b.width, [self.points[i][2] doubleValue] * b.height);
+            if (i == 0) [p moveToPoint:q]; else [p addLineToPoint:q];
+        }
+        p.lineWidth = lw * 1.5;
+        p.lineCapStyle = kCGLineCapRound;
+        [RFTint() setStroke];
+        [p stroke];
+        CGPoint q = CGPointMake([self.points[0][1] doubleValue] * b.width, [self.points[0][2] doubleValue] * b.height);
+        CGFloat rad = 14 / MAX(1, self.zoom);
+        UIBezierPath *dot = [UIBezierPath bezierPathWithArcCenter:q radius:rad startAngle:0 endAngle:2 * M_PI clockwise:YES];
+        [[RFTint() colorWithAlphaComponent:0.35] setFill];
+        [dot fill];
+        dot.lineWidth = lw;
+        [dot stroke];
+        UIBezierPath *c = [UIBezierPath bezierPathWithArcCenter:q radius:rad / 4 startAngle:0 endAngle:2 * M_PI clockwise:YES];
+        [RFTint() setFill];
+        [c fill];
+    }
+}
 @end
 
-@implementation RFPreview {
-    CGPoint _panStart;
+@interface RFZoomEditor : UIViewController <UIScrollViewDelegate>
+@property (nonatomic, strong) UIImage *image;
+@property (nonatomic) CGSize screen;            // points, portrait
+@property (nonatomic, copy) NSArray *points, *rect;
+@property (nonatomic) BOOL boxMode;             // NO: place the touch, YES: draw the box
+@property (nonatomic) BOOL allowBoth;           // a segmented switch between the two
+@property (nonatomic, copy) void (^done)(NSArray *points, NSArray *rect);
+@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, strong) UIView *canvas;
+@property (nonatomic, strong) UIImageView *imageView;
+@property (nonatomic, strong) RFOverlay *overlay;
+@property (nonatomic, strong) UILabel *hint;
+@end
+
+@implementation RFZoomEditor {
+    CGPoint _boxStart;
 }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(finish)];
+    if (self.allowBoth) {
+        UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Touch", @"Box"]];
+        seg.selectedSegmentIndex = self.boxMode ? 1 : 0;
+        [seg addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
+        self.navigationItem.titleView = seg;
+    } else self.title = self.boxMode ? @"Draw the Box" : @"Place the Touch";
+
+    self.scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
+    self.scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.scroll.delegate = self;
+    self.scroll.minimumZoomScale = 1;
+    self.scroll.maximumZoomScale = 8;
+    self.scroll.panGestureRecognizer.minimumNumberOfTouches = 2;   // one finger edits
+    self.scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    [self.view addSubview:self.scroll];
+    self.canvas = [UIView new];
+    [self.scroll addSubview:self.canvas];
+    self.imageView = [[UIImageView alloc] initWithImage:self.image];
+    self.imageView.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1];
+    [self.canvas addSubview:self.imageView];
+    self.overlay = [RFOverlay new];
+    self.overlay.backgroundColor = UIColor.clearColor;
+    self.overlay.points = self.points;
+    self.overlay.rect = self.rect;
+    self.overlay.zoom = 1;
+    self.overlay.contentMode = UIViewContentModeRedraw;
+    [self.canvas addSubview:self.overlay];
+    UIPanGestureRecognizer *one = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)];
+    one.maximumNumberOfTouches = 1;
+    [self.canvas addGestureRecognizer:one];
+    [self.canvas addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tap:)]];
+
+    self.hint = [UILabel new];
+    self.hint.textColor = UIColor.whiteColor;
+    self.hint.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    self.hint.textAlignment = NSTextAlignmentCenter;
+    self.hint.numberOfLines = 2;
+    self.hint.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+    self.hint.layer.cornerRadius = 10;
+    self.hint.clipsToBounds = YES;
+    [self.view addSubview:self.hint];
+    [self updateHint];
+}
+- (void)updateHint {
+    self.hint.text = self.boxMode ? @"Drag with one finger to draw the box.\nPinch to zoom, two fingers to move." :
+                                    @"Tap where the touch should go.\nPinch to zoom, two fingers to move.";
+}
+- (void)modeChanged:(UISegmentedControl *)s { self.boxMode = s.selectedSegmentIndex == 1; [self updateHint]; }
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIEdgeInsets safe = self.view.safeAreaInsets;
+    CGRect avail = UIEdgeInsetsInsetRect(self.view.bounds, safe);
+    double ar = self.screen.width > 0 ? self.screen.width / self.screen.height : 9.0 / 19.5;
+    double h = avail.size.height - 60, w = h * ar;
+    if (w > avail.size.width - 16) { w = avail.size.width - 16; h = w / ar; }
+    if (self.scroll.zoomScale == 1) {
+        self.canvas.frame = CGRectMake(0, 0, w, h);
+        self.imageView.frame = self.canvas.bounds;
+        self.overlay.frame = self.canvas.bounds;
+        self.scroll.contentSize = CGSizeMake(w, h);
+        [self centerCanvas];
+    }
+    self.hint.frame = CGRectMake(16, CGRectGetMaxY(avail) - 50, self.view.bounds.size.width - 32, 44);
+}
+- (void)centerCanvas {
+    CGSize b = self.scroll.bounds.size, c = self.scroll.contentSize;
+    CGFloat top = self.view.safeAreaInsets.top;
+    self.scroll.contentInset = UIEdgeInsetsMake(MAX(top, (b.height - c.height) / 2), MAX(0, (b.width - c.width) / 2),
+                                                MAX(0, (b.height - c.height) / 2), MAX(0, (b.width - c.width) / 2));
+}
+- (UIView *)viewForZoomingInScrollView:(UIScrollView *)s { return self.canvas; }
+- (void)scrollViewDidZoom:(UIScrollView *)s {
+    [self centerCanvas];
+    self.overlay.zoom = s.zoomScale;
+    [self.overlay setNeedsDisplay];
+}
+- (CGPoint)unitPoint:(UIGestureRecognizer *)g {
+    CGPoint p = [g locationInView:self.overlay];
+    CGSize b = self.overlay.bounds.size;
+    return CGPointMake(MIN(1, MAX(0, p.x / b.width)), MIN(1, MAX(0, p.y / b.height)));
+}
+- (void)placeTouchAt:(CGPoint)u {
+    NSArray *pts = self.points.count ? self.points : @[@[@0, @(u.x), @(u.y)], @[@0.08, @(u.x), @(u.y)]];
+    double dx = u.x - [pts[0][1] doubleValue], dy = u.y - [pts[0][2] doubleValue];
+    NSMutableArray *moved = [NSMutableArray array];
+    for (NSArray *p in pts) [moved addObject:@[p[0], @(MIN(1, MAX(0, [p[1] doubleValue] + dx))), @(MIN(1, MAX(0, [p[2] doubleValue] + dy)))]];
+    self.points = moved;
+    self.overlay.points = moved;
+    [self.overlay setNeedsDisplay];
+}
+- (void)tap:(UITapGestureRecognizer *)g {
+    if (!self.boxMode) [self placeTouchAt:[self unitPoint:g]];
+}
+- (void)drag:(UIPanGestureRecognizer *)g {
+    CGPoint u = [self unitPoint:g];
+    if (!self.boxMode) { [self placeTouchAt:u]; return; }
+    if (g.state == UIGestureRecognizerStateBegan) _boxStart = u;
+    double x = MIN(_boxStart.x, u.x), y = MIN(_boxStart.y, u.y), w = fabs(u.x - _boxStart.x), h = fabs(u.y - _boxStart.y);
+    if (w < 0.01 || h < 0.005) return;
+    self.rect = @[@(x), @(y), @(w), @(h)];
+    self.overlay.rect = self.rect;
+    [self.overlay setNeedsDisplay];
+}
+- (void)cancel { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)finish {
+    if (self.done) self.done(self.points, self.rect);
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+static void PresentZoom(UIViewController *from, UIImage *img, CGSize screen, NSArray *points, NSArray *rect, BOOL box, BOOL both,
+                        void (^done)(NSArray *points, NSArray *rect)) {
+    RFZoomEditor *z = [RFZoomEditor new];
+    z.image = img; z.screen = screen; z.points = points; z.rect = rect; z.boxMode = box; z.allowBoth = both; z.done = done;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:z];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    nav.navigationBar.barStyle = UIBarStyleBlack;
+    [from presentViewController:nav animated:YES completion:nil];
+}
+
+#pragma mark - Step editor
+
+static NSArray<NSString *> *LabelsOf(NSArray *steps) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *s in steps) if ([s[@"type"] isEqualToString:@"label"] && [s[@"name"] length]) [out addObject:s[@"name"]];
+    return out;
+}
+static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSString *)) {
+    NSArray *labels = LabelsOf(steps);
+    if (!labels.count) { Alert(vc, @"No Labels Yet", @"Add a Label step first (Add Step → Label), then choose it here."); return; }
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Go To Label" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSString *l in labels) [a addAction:[UIAlertAction actionWithTitle:l style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { picked(l); }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = vc.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(vc.view.bounds.size.width / 2, vc.view.bounds.size.height / 2, 1, 1);
+    [vc presentViewController:a animated:YES completion:nil];
+}
+
+// Shows a step's picture with its touch and box; tap it to open the zoomable editor.
+@interface RFPreview : UIView
+@property (nonatomic, strong) UIImageView *imageView;
+@property (nonatomic, strong) RFOverlay *overlay;
+@property (nonatomic) CGSize screen;
+@property (nonatomic, strong) UILabel *hint;
+@end
+@implementation RFPreview
 - (instancetype)initWithFrame:(CGRect)f {
     if ((self = [super initWithFrame:f])) {
         self.backgroundColor = UIColor.secondarySystemBackgroundColor;
         self.layer.cornerRadius = 14;
         self.clipsToBounds = YES;
         self.imageView = [UIImageView new];
-        self.imageView.contentMode = UIViewContentModeScaleToFill;
+        self.imageView.backgroundColor = [UIColor colorWithWhite:0.12 alpha:1];
         [self addSubview:self.imageView];
-        self.box = [CAShapeLayer layer];
-        self.box.fillColor = [UIColor colorWithRed:1 green:0.8 blue:0 alpha:0.15].CGColor;
-        self.box.strokeColor = UIColor.systemYellowColor.CGColor;
-        self.box.lineWidth = 2;
-        self.box.lineDashPattern = @[@5, @3];
-        [self.layer addSublayer:self.box];
-        self.path = [CAShapeLayer layer];
-        self.path.fillColor = [RFTint() colorWithAlphaComponent:0.35].CGColor;
-        self.path.strokeColor = RFTint().CGColor;
-        self.path.lineWidth = 4;
-        self.path.lineCap = kCALineCapRound;
-        self.path.lineJoin = kCALineJoinRound;
-        [self.layer addSublayer:self.path];
-        [self addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(pan:)]];
+        self.overlay = [RFOverlay new];
+        self.overlay.backgroundColor = UIColor.clearColor;
+        self.overlay.zoom = 0.6;
+        self.overlay.contentMode = UIViewContentModeRedraw;
+        [self addSubview:self.overlay];
+        self.hint = [UILabel new];
+        self.hint.text = @"Tap to zoom and edit";
+        self.hint.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        self.hint.textColor = UIColor.whiteColor;
+        self.hint.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+        self.hint.textAlignment = NSTextAlignmentCenter;
+        self.hint.layer.cornerRadius = 8;
+        self.hint.clipsToBounds = YES;
+        [self addSubview:self.hint];
     }
     return self;
 }
-- (CGRect)screenFrame {
-    // the screen's aspect ratio, fitted in the view
+- (void)layoutSubviews {
+    [super layoutSubviews];
     CGSize b = self.bounds.size;
     double ar = self.screen.width > 0 ? self.screen.width / self.screen.height : 9.0 / 19.5;
     double h = b.height, w = h * ar;
     if (w > b.width) { w = b.width; h = w / ar; }
-    return CGRectMake((b.width - w) / 2, (b.height - h) / 2, w, h);
-}
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGRect sf = [self screenFrame];
+    CGRect sf = CGRectMake((b.width - w) / 2, (b.height - h) / 2, w, h);
     self.imageView.frame = sf;
-    UIBezierPath *p = [UIBezierPath bezierPath];
-    NSArray *pts = self.stroke[@"points"];
-    for (NSUInteger i = 0; i < pts.count; i++) {
-        CGPoint q = CGPointMake(sf.origin.x + [pts[i][1] doubleValue] * sf.size.width, sf.origin.y + [pts[i][2] doubleValue] * sf.size.height);
-        if (i == 0) { [p moveToPoint:q]; [p appendPath:[UIBezierPath bezierPathWithArcCenter:q radius:9 startAngle:0 endAngle:2 * M_PI clockwise:YES]]; [p moveToPoint:q]; }
-        else [p addLineToPoint:q];
-    }
-    self.path.path = p.CGPath;
-    NSDictionary *cond = self.stroke[@"cond"];
-    NSArray *r = cond[@"rect"];
-    if (r.count == 4) {
-        CGRect rr = CGRectMake(sf.origin.x + [r[0] doubleValue] * sf.size.width, sf.origin.y + [r[1] doubleValue] * sf.size.height,
-                               [r[2] doubleValue] * sf.size.width, [r[3] doubleValue] * sf.size.height);
-        self.box.path = [UIBezierPath bezierPathWithRect:rr].CGPath;
-        self.box.opacity = [cond[@"on"] boolValue] ? 1 : 0.35;
-    } else self.box.path = nil;
-}
-- (void)pan:(UIPanGestureRecognizer *)g {
-    CGRect sf = [self screenFrame];
-    CGPoint t = [g translationInView:self];
-    if (g.state == UIGestureRecognizerStateBegan) _panStart = t;
-    if (self.moved && sf.size.width > 0)
-        self.moved((t.x - _panStart.x) / sf.size.width, (t.y - _panStart.y) / sf.size.height,
-                   g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled);
+    self.overlay.frame = sf;
+    [self.overlay setNeedsDisplay];
+    self.hint.frame = CGRectMake((b.width - 140) / 2, b.height - 28, 140, 20);
 }
 @end
 
-@interface RFStrokeController : RFFormController
+@interface RFStepController : RFFormController
 @property (nonatomic, strong) NSMutableDictionary *record;
+@property (nonatomic, strong) NSMutableArray *steps;
 @property (nonatomic) NSInteger index;
 @property (nonatomic, strong) RFPreview *preview;
-@property (nonatomic, copy) NSArray *pointsAtPanStart;
-@property (nonatomic, copy) NSArray *rectAtPanStart;
 @end
 
-@implementation RFStrokeController
-- (NSMutableDictionary *)stroke { return self.record[@"strokes"][self.index]; }
+@implementation RFStepController
+- (NSMutableDictionary *)step { return self.index < (NSInteger)self.steps.count ? self.steps[self.index] : nil; }
 - (CGSize)screen {
     NSArray *s = self.record[@"screen"];
     return s.count == 2 ? CGSizeMake([s[0] doubleValue], [s[1] doubleValue]) : UIScreen.mainScreen.bounds.size;
 }
-- (void)save { [RFStore saveRecord:self.record]; }
+- (void)save { self.record[@"steps"] = self.steps; [RFStore saveRecord:self.record]; }
+- (NSString *)shotPath {
+    NSString *shot = self.step[@"shot"];
+    NSString *p = shot ? [[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:shot] : nil;
+    return p && [NSFileManager.defaultManager fileExistsAtPath:p] ? p : nil;
+}
+- (UIImage *)shotImage { NSString *p = [self shotPath]; return p ? [UIImage imageWithContentsOfFile:p] : nil; }
+- (NSArray *)boxArray {
+    NSMutableDictionary *s = self.step;
+    return [s[@"type"] isEqualToString:@"if"] ? s[@"rect"] : s[@"cond"][@"rect"];
+}
 - (void)viewDidLoad {
-    self.title = [NSString stringWithFormat:@"Touch %ld", (long)self.index + 1];
-    self.preview = [[RFPreview alloc] initWithFrame:CGRectMake(0, 0, 320, 380)];
-    self.preview.screen = [self screen];
-    NSString *shot = self.stroke[@"shot"];
-    if (shot) self.preview.imageView.image = [UIImage imageWithContentsOfFile:[[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:shot]];
-    __weak typeof(self) ws = self;
-    self.preview.moved = ^(double dx, double dy, BOOL done) { [ws movedBy:dx :dy done:done]; };
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 396)];
-    self.preview.frame = CGRectMake(16, 12, 288, 380);
-    self.preview.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    [header addSubview:self.preview];
-    self.tableView.tableHeaderView = header;
     [super viewDidLoad];
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.preview = [[RFPreview alloc] initWithFrame:CGRectMake(16, 12, 288, 380)];
+    self.preview.screen = [self screen];
+    [self.preview addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openZoom)]];
     [self refreshPreview];
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    BOOL picture = [self hasPictureHeader];
     UIView *h = self.tableView.tableHeaderView;
     CGFloat w = self.tableView.bounds.size.width;
-    if (fabs(h.frame.size.width - w) > 1) {
-        h.frame = CGRectMake(0, 0, w, 396);
+    if (!picture) { if (h) self.tableView.tableHeaderView = nil; return; }
+    if (!h || fabs(h.frame.size.width - w) > 1) {
+        h = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 396)];
         self.preview.frame = CGRectMake(16, 12, w - 32, 380);
+        [h addSubview:self.preview];
         self.tableView.tableHeaderView = h;
     }
 }
+- (BOOL)hasPictureHeader {
+    NSString *t = self.step[@"type"];
+    return [t isEqualToString:@"touch"] || [t isEqualToString:@"if"] || [t isEqualToString:@"screen"];
+}
 - (void)refreshPreview {
-    self.preview.stroke = self.stroke;
+    self.preview.imageView.image = [self shotImage];
+    BOOL touch = [self.step[@"type"] isEqualToString:@"touch"];
+    self.preview.overlay.points = touch ? self.step[@"points"] : nil;
+    NSArray *box = [self boxArray];
+    BOOL showBox = [self.step[@"type"] isEqualToString:@"if"] || [self.step[@"cond"][@"on"] boolValue];
+    self.preview.overlay.rect = showBox ? box : nil;
     [self.preview setNeedsLayout];
+    [self.view setNeedsLayout];
 }
-- (void)movedBy:(double)dx :(double)dy done:(BOOL)done {
-    NSMutableDictionary *s = self.stroke;
-    if (!self.pointsAtPanStart) {
-        self.pointsAtPanStart = [s[@"points"] copy];
-        self.rectAtPanStart = [s[@"cond"][@"rect"] copy];
-    }
-    NSMutableArray *pts = [NSMutableArray array];
-    for (NSArray *p in self.pointsAtPanStart)
-        [pts addObject:@[p[0], @(MIN(1, MAX(0, [p[1] doubleValue] + dx))), @(MIN(1, MAX(0, [p[2] doubleValue] + dy)))]];
-    s[@"points"] = pts;
-    if (self.rectAtPanStart.count == 4) {
-        NSArray *r = self.rectAtPanStart;
-        s[@"cond"][@"rect"] = @[@(MIN(1, MAX(0, [r[0] doubleValue] + dx))), @(MIN(1, MAX(0, [r[1] doubleValue] + dy))), r[2], r[3]];
-    }
-    [self refreshPreview];
-    if (done) {
-        self.pointsAtPanStart = nil;
-        self.rectAtPanStart = nil;
-        [self save];
-        [self rebuild];
-    }
-}
-// image box of `size` points, centred where the finger went down
-- (void)setBoxSize:(double)size {
-    NSMutableDictionary *s = self.stroke;
-    NSArray *p0 = [s[@"points"] firstObject];
-    if (!p0) return;
+- (void)rebuild { [super rebuild]; [self refreshPreview]; }
+
+// a box of `size` points around the touch's first point
+- (NSArray *)boxAroundTouch:(double)size {
+    NSArray *p0 = [self.step[@"points"] firstObject];
     CGSize scr = [self screen];
     double w = size / scr.width, h = size / scr.height;
-    double x = MIN(MAX(0, [p0[1] doubleValue] - w / 2), 1 - w), y = MIN(MAX(0, [p0[2] doubleValue] - h / 2), 1 - h);
-    s[@"cond"][@"rect"] = @[@(x), @(y), @(w), @(h)];
+    double cx = p0 ? [p0[1] doubleValue] : 0.5, cy = p0 ? [p0[2] doubleValue] : 0.5;
+    return @[@(MIN(MAX(0, cx - w / 2), 1 - w)), @(MIN(MAX(0, cy - h / 2), 1 - h)), @(w), @(h)];
 }
-- (double)boxSize {
-    NSArray *r = self.stroke[@"cond"][@"rect"];
-    return r.count == 4 ? [r[2] doubleValue] * [self screen].width : 90;
+
+- (void)openZoom {
+    NSMutableDictionary *s = self.step;
+    NSString *type = s[@"type"];
+    __weak typeof(self) ws = self;
+    if ([type isEqualToString:@"screen"]) { [self convertScreen]; return; }
+    BOOL isIf = [type isEqualToString:@"if"];
+    BOOL condOn = [s[@"cond"][@"on"] boolValue];
+    PresentZoom(self, [self shotImage], [self screen], isIf ? nil : s[@"points"], [self boxArray], isIf, !isIf && condOn, ^(NSArray *pts, NSArray *rect) {
+        NSMutableDictionary *st = ws.step;
+        if (!isIf && pts) st[@"points"] = pts;
+        if (rect) { if (isIf) st[@"rect"] = rect; else if ([st[@"cond"] isKindOfClass:NSMutableDictionary.class]) st[@"cond"][@"rect"] = rect; }
+        [ws save];
+        [ws rebuild];
+    });
+}
+
+// A screenshot step becomes a tap or an image check.
+- (void)convertScreen {
+    __weak typeof(self) ws = self;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Turn This Screenshot Into…" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:@"A Tap" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        PresentZoom(ws, [ws shotImage], [ws screen], nil, nil, NO, NO, ^(NSArray *pts, NSArray *rect) {
+            if (!pts) return;
+            NSMutableDictionary *st = ws.step;
+            st[@"type"] = @"touch";
+            st[@"points"] = [pts mutableCopy];
+            st[@"cond"] = [@{@"on": @NO, @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)} mutableCopy];
+            st[@"cond"][@"rect"] = [ws boxAroundTouch:60];
+            [ws save]; [ws rebuild];
+        });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"An Image Check" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        PresentZoom(ws, [ws shotImage], [ws screen], nil, nil, YES, NO, ^(NSArray *pts, NSArray *rect) {
+            if (!rect) return;
+            NSMutableDictionary *st = ws.step;
+            st[@"type"] = @"if";
+            st[@"rect"] = rect;
+            st[@"search"] = @YES; st[@"threshold"] = @0.9; st[@"timeout"] = @3; st[@"max"] = @0;
+            st[@"found"] = [@{@"do": @"tap"} mutableCopy];
+            st[@"missing"] = [@{@"do": @"next"} mutableCopy];
+            [ws save]; [ws rebuild];
+        });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.preview;
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)pickShot {
+    NSArray *shots = [RFStore shotsIn:self.record[@"id"]];
+    if (!shots.count) { Alert(self, @"No Screenshots", @"This record has no screen pictures. Take some with the console's 📷 (swipe its upper button past New Recording)."); return; }
+    __weak typeof(self) ws = self;
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Use Screenshot" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    NSUInteger n = 0;
+    for (NSString *f in shots) {
+        // name it after the step that took it, when there is one
+        NSString *title = f;
+        for (NSDictionary *s in self.steps) if ([s[@"shot"] isEqualToString:f] && [s[@"name"] length]) { title = [NSString stringWithFormat:@"%@ (%@)", s[@"name"], f]; break; }
+        UIAlertAction *act = [UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            ws.step[@"shot"] = f; [ws save]; [ws rebuild];
+        }];
+        UIImage *t = [RFStore thumbFor:self.record[@"id"] shot:f];
+        if (t) [act setValue:[t imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forKey:@"image"];
+        [a addAction:act];
+        if (++n >= 40) break;
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, 100, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)build {
-    NSMutableDictionary *s = self.stroke;
+    NSMutableDictionary *s = self.step;
+    NSString *type = s[@"type"] ?: @"touch";
     __weak typeof(self) ws = self;
-    NSString *kind = [RFStore kindOf:s];
-    RFSection *info = [self section:nil footer:@"Drag on the picture to move this touch."];
-    [self add:ValueCell(@"Type", [NSString stringWithFormat:@"%@ · %@", kind, Secs([RFStore durationOf:s])], NO) to:info tap:nil];
-    [self add:StepperCell(@"Starts at", [s[@"start"] doubleValue], 0, 3600, 0.1, ^NSString *(double v) { return Secs(v); }, ^(double v) {
-        ws.stroke[@"start"] = @(round(v * 1000) / 1000);
-        [ws save];
-    }) to:info tap:nil];
+    self.title = [s[@"name"] length] ? s[@"name"] : [NSString stringWithFormat:@"Step %ld", (long)self.index + 1];
 
-    NSString *shotPath = s[@"shot"] ? [[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:s[@"shot"]] : nil;
-    if (!shotPath || ![NSFileManager.defaultManager fileExistsAtPath:shotPath]) {
-        [self section:@"Image" footer:@"No screen was saved for this touch, so it can't wait for an image. Make sure Settings → Save Screens While Recording is on and record again."];
-    } else {
-        if (![s[@"cond"] isKindOfClass:NSMutableDictionary.class])
-            s[@"cond"] = [@{@"on": @NO, @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)} mutableCopy];
-        if (![s[@"cond"][@"rect"] isKindOfClass:NSArray.class]) [self setBoxSize:90];
-        NSMutableDictionary *c = s[@"cond"];
-        BOOL on = [c[@"on"] boolValue];
-        RFSection *img = [self section:@"Image" footer:on ?
-            @"Before this touch, Reflex waits until the screen shows what's in the yellow box. \"Anywhere\" also finds it if it moved, and the touch follows it." :
-            @"Wait until the screen shows what's in the yellow box before touching, like FRep's image match."];
-        [self add:SwitchCell(@"Wait for Image", on, ^(BOOL v) { c[@"on"] = @(v); [ws save]; [ws rebuild]; [ws refreshPreview]; }) to:img tap:nil];
-        if (on) {
-            [self add:SliderCell(@"Box Size", [self boxSize], 30, 300, ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f pt", v]; }, ^(double v) {
-                [ws setBoxSize:v]; [ws refreshPreview]; [ws save];
-            }) to:img tap:nil];
-            [self add:SegmentCell(@[@"Same Place", @"Anywhere"], [c[@"search"] boolValue] ? 1 : 0, ^(NSInteger i) {
-                c[@"search"] = @(i == 1); [ws save]; [ws rebuild];
-            }) to:img tap:nil];
-            [self add:SliderCell(@"Similarity", [c[@"threshold"] doubleValue] * 100, 50, 100, ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v]; }, ^(double v) {
-                c[@"threshold"] = @(round(v) / 100.0); [ws save];
-            }) to:img tap:nil];
-            [self add:StepperCell(@"Wait Up To", [c[@"timeout"] doubleValue], 0, 120, 1, ^NSString *(double v) { return v == 0 ? @"Check once" : [NSString stringWithFormat:@"%.0f s", v]; }, ^(double v) {
-                c[@"timeout"] = @(v); [ws save];
-            }) to:img tap:nil];
-            if ([c[@"search"] boolValue])
-                [self add:SwitchCell(@"Touch Where Found", [c[@"tapFound"] boolValue], ^(BOOL v) { c[@"tapFound"] = @(v); [ws save]; }) to:img tap:nil];
-            RFSection *fail = [self section:@"If Not Found" footer:@"Stop ends the replay. Skip leaves out this touch. Continue touches anyway."];
-            [self add:SegmentCell(@[@"Stop", @"Skip", @"Continue"], [c[@"fail"] integerValue], ^(NSInteger i) { c[@"fail"] = @(i); [ws save]; }) to:fail tap:nil];
-        }
+    RFSection *gen = [self section:nil footer:[type isEqualToString:@"label"] ? @"Go To steps and image checks jump to a label by its name." :
+                       @"\"Wait Before\" is the time after the previous step started."];
+    [self add:TextCell([type isEqualToString:@"label"] ? @"Label name" : @"Name (optional)", s[@"name"], ^(NSString *t) {
+        ws.step[@"name"] = t ?: @""; ws.title = t.length ? t : @"Step"; [ws save];
+    }) to:gen tap:nil];
+    [self add:ValueCell(@"Type", [RFStore kindOf:s], NO) to:gen tap:nil];
+    if (![type isEqualToString:@"label"])
+        [self add:StepperCell(@"Wait Before", [s[@"delay"] doubleValue], 0, 3600, 0.1, ^NSString *(double v) { return Secs(v); }, ^(double v) {
+            ws.step[@"delay"] = @(round(v * 1000) / 1000); [ws save];
+        }) to:gen tap:nil];
+
+    if ([type isEqualToString:@"screen"]) {
+        RFSection *sc = [self section:@"Screenshot" footer:@"Taken with the console's 📷. Turn it into a tap on something, or an image check (\"if this is on screen, tap it / go to…\")."];
+        [self add:ButtonCell(@"Make It a Tap…", NO) to:sc tap:^{ [ws convertScreen]; }];
+    } else if ([type isEqualToString:@"touch"]) {
+        [self buildTouch:s];
+    } else if ([type isEqualToString:@"if"]) {
+        [self buildIf:s];
+    } else if ([type isEqualToString:@"goto"]) {
+        RFSection *g = [self section:@"Go To" footer:@"Jumps to the label. \"At Most\" limits how often (0 = always), so a loop ends by itself."];
+        [self add:ValueCell(@"Label", [s[@"label"] length] ? s[@"label"] : @"Choose…", YES) to:g tap:^{
+            PickLabel(ws, ws.steps, ^(NSString *l) { ws.step[@"label"] = l; [ws save]; [ws rebuild]; });
+        }];
+        [self add:StepperCell(@"At Most", [s[@"max"] doubleValue], 0, 9999, 1, ^NSString *(double v) { return v == 0 ? @"Always" : [NSString stringWithFormat:@"%.0f×", v]; }, ^(double v) {
+            ws.step[@"max"] = @((NSInteger)v); [ws save];
+        }) to:g tap:nil];
+    } else if ([type isEqualToString:@"wait"]) {
+        RFSection *w = [self section:@"Wait" footer:nil];
+        [self add:StepperCell(@"Seconds", [s[@"seconds"] doubleValue], 0, 3600, 0.5, ^NSString *(double v) { return Secs(v); }, ^(double v) {
+            ws.step[@"seconds"] = @(v); [ws save];
+        }) to:w tap:nil];
     }
 
-    RFSection *del = [self section:nil footer:nil];
-    [self add:ButtonCell(@"Delete This Touch", YES) to:del tap:^{
-        [ws.record[@"strokes"] removeObjectAtIndex:ws.index];
+    if ([self hasPictureHeader]) {
+        RFSection *pic = [self section:nil footer:nil];
+        [self add:ValueCell(@"Screenshot", s[@"shot"] ?: @"None", YES) to:pic tap:^{ [ws pickShot]; }];
+    }
+    RFSection *more = [self section:nil footer:nil];
+    [self add:ButtonCell(@"Duplicate Step", NO) to:more tap:^{
+        NSData *d = [NSJSONSerialization dataWithJSONObject:ws.step options:0 error:nil];
+        NSMutableDictionary *copy = [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil];
+        if ([copy[@"name"] length]) copy[@"name"] = [copy[@"name"] stringByAppendingString:@" copy"];
+        [ws.steps insertObject:copy atIndex:ws.index + 1];
         [ws save];
         [ws.navigationController popViewControllerAnimated:YES];
     }];
+    [self add:ButtonCell(@"Delete Step", YES) to:more tap:^{
+        [ws.steps removeObjectAtIndex:ws.index];
+        [ws save];
+        [ws.navigationController popViewControllerAnimated:YES];
+    }];
+}
+
+- (void)buildTouch:(NSMutableDictionary *)s {
+    __weak typeof(self) ws = self;
+    RFSection *info = [self section:@"Touch" footer:@"Tap the picture to zoom in and place the touch exactly."];
+    [self add:ValueCell(@"Length", Secs([RFStore durationOf:s]), NO) to:info tap:nil];
+    if (![self shotPath]) {
+        [self section:@"Image" footer:@"This touch has no screen picture, so it can't wait for an image. Choose one below, or record with Settings → Save Screens While Recording on."];
+        return;
+    }
+    if (![s[@"cond"] isKindOfClass:NSMutableDictionary.class])
+        s[@"cond"] = [@{@"on": @NO, @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)} mutableCopy];
+    NSMutableDictionary *c = s[@"cond"];
+    if (![c[@"rect"] isKindOfClass:NSArray.class]) c[@"rect"] = [self boxAroundTouch:90];
+    BOOL on = [c[@"on"] boolValue];
+    RFSection *img = [self section:@"Image" footer:on ?
+        @"Before touching, Reflex waits until the screen shows what's in the yellow box. Tap the picture, then Box, to draw it exactly." :
+        @"Wait until the screen shows something before touching."];
+    [self add:SwitchCell(@"Wait for Image", on, ^(BOOL v) { c[@"on"] = @(v); [ws save]; [ws rebuild]; }) to:img tap:nil];
+    if (!on) return;
+    [self add:SegmentCell(@[@"Same Place", @"Anywhere"], [c[@"search"] boolValue] ? 1 : 0, ^(NSInteger i) { c[@"search"] = @(i == 1); [ws save]; [ws rebuild]; }) to:img tap:nil];
+    [self add:SliderCell(@"Similarity", [c[@"threshold"] doubleValue] * 100, 50, 100, ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v]; }, ^(double v) {
+        c[@"threshold"] = @(round(v) / 100.0); [ws save];
+    }) to:img tap:nil];
+    [self add:StepperCell(@"Wait Up To", [c[@"timeout"] doubleValue], 0, 120, 1, ^NSString *(double v) { return v == 0 ? @"Check once" : [NSString stringWithFormat:@"%.0f s", v]; }, ^(double v) {
+        c[@"timeout"] = @(v); [ws save];
+    }) to:img tap:nil];
+    if ([c[@"search"] boolValue])
+        [self add:SwitchCell(@"Touch Where Found", [c[@"tapFound"] boolValue], ^(BOOL v) { c[@"tapFound"] = @(v); [ws save]; }) to:img tap:nil];
+    int fail = [c[@"fail"] intValue];
+    RFSection *f = [self section:@"If Not Found" footer:@"Stop ends the replay. Skip leaves out this touch. Continue touches anyway. Go To jumps to a label."];
+    [self add:SegmentCell(@[@"Stop", @"Skip", @"Continue", @"Go To"], fail, ^(NSInteger i) { c[@"fail"] = @(i); [ws save]; [ws rebuild]; }) to:f tap:nil];
+    if (fail == RFFailGoto)
+        [self add:ValueCell(@"Label", [c[@"failLabel"] length] ? c[@"failLabel"] : @"Choose…", YES) to:f tap:^{
+            PickLabel(ws, ws.steps, ^(NSString *l) { c[@"failLabel"] = l; [ws save]; [ws rebuild]; });
+        }];
+}
+
+- (void)buildIf:(NSMutableDictionary *)s {
+    __weak typeof(self) ws = self;
+    if (![s[@"found"] isKindOfClass:NSMutableDictionary.class]) s[@"found"] = [@{@"do": @"tap"} mutableCopy];
+    if (![s[@"missing"] isKindOfClass:NSMutableDictionary.class]) s[@"missing"] = [@{@"do": @"next"} mutableCopy];
+    RFSection *img = [self section:@"Image Check" footer:@"Looks for what's in the yellow box. Tap the picture to draw the box. \"Anywhere\" also finds it if it moved."];
+    [self add:SegmentCell(@[@"Same Place", @"Anywhere"], [s[@"search"] boolValue] ? 1 : 0, ^(NSInteger i) { ws.step[@"search"] = @(i == 1); [ws save]; }) to:img tap:nil];
+    [self add:SliderCell(@"Similarity", (s[@"threshold"] ? [s[@"threshold"] doubleValue] : 0.9) * 100, 50, 100, ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v]; }, ^(double v) {
+        ws.step[@"threshold"] = @(round(v) / 100.0); [ws save];
+    }) to:img tap:nil];
+    [self add:StepperCell(@"Wait Up To", [s[@"timeout"] doubleValue], 0, 120, 1, ^NSString *(double v) { return v == 0 ? @"Check once" : [NSString stringWithFormat:@"%.0f s", v]; }, ^(double v) {
+        ws.step[@"timeout"] = @(v); [ws save];
+    }) to:img tap:nil];
+
+    NSArray *foundOpts = @[@"next", @"tap", @"goto", @"stop"];
+    NSInteger fi = [foundOpts indexOfObject:s[@"found"][@"do"] ?: @"tap"];
+    RFSection *fs = [self section:@"When Found" footer:@"Tap It touches the middle of the box, where the image was found."];
+    [self add:SegmentCell(@[@"Continue", @"Tap It", @"Go To", @"Stop"], fi == NSNotFound ? 1 : fi, ^(NSInteger i) {
+        ws.step[@"found"][@"do"] = foundOpts[i]; [ws save]; [ws rebuild];
+    }) to:fs tap:nil];
+    if ([s[@"found"][@"do"] isEqualToString:@"goto"])
+        [self add:ValueCell(@"Label", [s[@"found"][@"label"] length] ? s[@"found"][@"label"] : @"Choose…", YES) to:fs tap:^{
+            PickLabel(ws, ws.steps, ^(NSString *l) { ws.step[@"found"][@"label"] = l; [ws save]; [ws rebuild]; });
+        }];
+
+    NSArray *missOpts = @[@"next", @"goto", @"stop"];
+    NSInteger mi = [missOpts indexOfObject:s[@"missing"][@"do"] ?: @"next"];
+    RFSection *ms = [self section:@"When Not Found" footer:nil];
+    [self add:SegmentCell(@[@"Continue", @"Go To", @"Stop"], mi == NSNotFound ? 0 : mi, ^(NSInteger i) {
+        ws.step[@"missing"][@"do"] = missOpts[i]; [ws save]; [ws rebuild];
+    }) to:ms tap:nil];
+    if ([s[@"missing"][@"do"] isEqualToString:@"goto"])
+        [self add:ValueCell(@"Label", [s[@"missing"][@"label"] length] ? s[@"missing"][@"label"] : @"Choose…", YES) to:ms tap:^{
+            PickLabel(ws, ws.steps, ^(NSString *l) { ws.step[@"missing"][@"label"] = l; [ws save]; [ws rebuild]; });
+        }];
+    BOOL jumps = [s[@"found"][@"do"] isEqualToString:@"goto"] || [s[@"missing"][@"do"] isEqualToString:@"goto"];
+    if (jumps) {
+        RFSection *mx = [self section:nil footer:@"Repeat a part while an image is still on screen: put a Label before it, then this check with When Found → Go To that label. \"At Most\" stops the loop after that many jumps (0 = no limit)."];
+        [self add:StepperCell(@"At Most", [s[@"max"] doubleValue], 0, 9999, 1, ^NSString *(double v) { return v == 0 ? @"No limit" : [NSString stringWithFormat:@"%.0f×", v]; }, ^(double v) {
+            ws.step[@"max"] = @((NSInteger)v); [ws save];
+        }) to:mx tap:nil];
+    }
 }
 @end
 
@@ -508,41 +832,106 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 
 @interface RFRecordController : RFFormController
 @property (nonatomic, strong) NSMutableDictionary *record;
+@property (nonatomic, strong) NSMutableArray *steps;
+@property (nonatomic) NSInteger stepsSection;
 @end
 
 @implementation RFRecordController
-- (void)save { [RFStore saveRecord:self.record]; }
+- (void)save { self.record[@"steps"] = self.steps; [RFStore saveRecord:self.record]; }
 - (void)viewDidLoad {
     self.title = self.record[@"label"];
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.navigationItem.rightBarButtonItem = self.editButtonItem;
+    self.steps = RFStepsOf(self.record);
     [super viewDidLoad];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     NSMutableDictionary *fresh = [RFStore recordWithID:self.record[@"id"]];
-    if (fresh) self.record = fresh;
+    if (fresh) { self.record = fresh; self.steps = RFStepsOf(fresh); }
+    [self rebuild];
+}
+- (CGSize)screen {
+    NSArray *s = self.record[@"screen"];
+    return s.count == 2 ? CGSizeMake([s[0] doubleValue], [s[1] doubleValue]) : UIScreen.mainScreen.bounds.size;
+}
+
+// FRep's "Adjust Interval": multiply the pauses before steps
+- (void)scaleWaits:(double)f {
+    for (NSMutableDictionary *s in self.steps) s[@"delay"] = @(round([s[@"delay"] doubleValue] * f * 1000) / 1000);
+    [self save];
     [self rebuild];
 }
 
-// FRep's "Adjust Interval": multiply the pauses between touches (touches keep their length)
-- (void)scaleWaits:(double)f {
-    NSMutableArray *strokes = self.record[@"strokes"];
-    NSArray *sorted = [strokes sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"start"] compare:b[@"start"]]; }];
-    double prevOldEnd = 0, prevNewEnd = 0, prevOldStart = 0, prevNewStart = 0;
-    BOOL first = YES;
-    for (NSMutableDictionary *s in sorted) {
-        double oldStart = [s[@"start"] doubleValue], dur = [RFStore durationOf:s];
-        double newStart;
-        if (first) newStart = oldStart * f;
-        else if (oldStart >= prevOldEnd) newStart = prevNewEnd + (oldStart - prevOldEnd) * f;   // a pause after the previous touch
-        else newStart = prevNewStart + (oldStart - prevOldStart);                              // overlapping (multi-finger): keep together
-        s[@"start"] = @(round(newStart * 1000) / 1000);
-        if (first || oldStart + dur >= prevOldEnd) { prevOldEnd = oldStart + dur; prevNewEnd = newStart + dur; }
-        prevOldStart = oldStart; prevNewStart = newStart;
-        first = NO;
-    }
-    [self save];
-    [self rebuild];
+- (void)openStep:(NSInteger)i {
+    RFStepController *sc = [RFStepController new];
+    sc.record = self.record;
+    sc.steps = self.steps;
+    sc.index = i;
+    [self.navigationController pushViewController:sc animated:YES];
+}
+
+- (void)addStep {
+    __weak typeof(self) ws = self;
+    NSString *lastShot = nil;
+    for (NSDictionary *s in self.steps.reverseObjectEnumerator) if (s[@"shot"]) { lastShot = s[@"shot"]; break; }
+    if (!lastShot) lastShot = [RFStore shotsIn:self.record[@"id"]].lastObject;
+    void (^add)(NSMutableDictionary *) = ^(NSMutableDictionary *st) {
+        [ws.steps addObject:st];
+        [ws save];
+        [ws openStep:ws.steps.count - 1];
+    };
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Add Step" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    [a addAction:[UIAlertAction actionWithTitle:@"Tap" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        NSMutableDictionary *st = [@{@"type": @"touch", @"name": @"", @"delay": @1.0,
+                                     @"points": [@[@[@0, @0.5, @0.5], @[@0.08, @0.5, @0.5]] mutableCopy]} mutableCopy];
+        if (lastShot) st[@"shot"] = lastShot;
+        add(st);
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Image Check (If)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        CGSize scr = [ws screen];
+        double w = 120 / scr.width, h = 120 / scr.height;
+        NSMutableDictionary *st = [@{@"type": @"if", @"name": @"", @"delay": @0.5, @"rect": @[@(0.5 - w / 2), @(0.5 - h / 2), @(w), @(h)],
+                                     @"search": @YES, @"threshold": @0.9, @"timeout": @3, @"max": @0,
+                                     @"found": [@{@"do": @"tap"} mutableCopy], @"missing": [@{@"do": @"next"} mutableCopy]} mutableCopy];
+        if (lastShot) st[@"shot"] = lastShot;
+        add(st);
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Label" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        add([@{@"type": @"label", @"name": [NSString stringWithFormat:@"Label %lu", (unsigned long)LabelsOf(ws.steps).count + 1], @"delay": @0} mutableCopy]);
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Go To" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        add([@{@"type": @"goto", @"name": @"", @"delay": @0, @"label": LabelsOf(ws.steps).firstObject ?: @"", @"max": @0} mutableCopy]);
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Wait" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        add([@{@"type": @"wait", @"name": @"", @"delay": @0, @"seconds": @1.0} mutableCopy]);
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = self.view;
+    a.popoverPresentationController.sourceRect = CGRectMake(self.view.bounds.size.width / 2, self.view.bounds.size.height / 2, 1, 1);
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (NSString *)describe:(NSDictionary *)s {
+    NSString *type = s[@"type"];
+    NSMutableArray *parts = [NSMutableArray array];
+    if ([s[@"delay"] doubleValue] > 0) [parts addObject:[@"after " stringByAppendingString:Secs([s[@"delay"] doubleValue])]];
+    if ([type isEqualToString:@"touch"]) {
+        [parts addObject:Secs([RFStore durationOf:s])];
+        if ([s[@"cond"][@"on"] boolValue]) [parts addObject:@"waits for image"];
+    } else if ([type isEqualToString:@"if"]) {
+        NSString *f = s[@"found"][@"do"] ?: @"tap", *m = s[@"missing"][@"do"] ?: @"next";
+        NSString *(^say)(NSString *, NSDictionary *) = ^NSString *(NSString *d, NSDictionary *b) {
+            if ([d isEqualToString:@"tap"]) return @"tap it";
+            if ([d isEqualToString:@"goto"]) return [NSString stringWithFormat:@"go to %@", b[@"label"] ?: @"?"];
+            if ([d isEqualToString:@"stop"]) return @"stop";
+            return @"continue";
+        };
+        [parts addObject:[NSString stringWithFormat:@"found: %@, else: %@", say(f, s[@"found"]), say(m, s[@"missing"])]];
+    } else if ([type isEqualToString:@"goto"]) [parts addObject:[NSString stringWithFormat:@"→ %@%@", s[@"label"] ?: @"?", [s[@"max"] integerValue] ? [NSString stringWithFormat:@" (%ld×)", (long)[s[@"max"] integerValue]] : @""]];
+    else if ([type isEqualToString:@"wait"]) [parts addObject:Secs([s[@"seconds"] doubleValue])];
+    else if ([type isEqualToString:@"screen"]) [parts addObject:@"tap to turn into a step"];
+    return [parts componentsJoinedByString:@" · "];
 }
 
 - (void)build {
@@ -551,8 +940,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 
     RFSection *gen = [self section:nil footer:@"The label is shown on the console. \"All Apps\" shows this record in every app."];
     [self add:TextCell(@"Label", r[@"label"], ^(NSString *t) { ws.record[@"label"] = t.length ? t : @"Rec"; ws.title = ws.record[@"label"]; [ws save]; }) to:gen tap:nil];
-    UITableViewCell *app = ValueCell(@"App", [RFStore nameFor:r[@"app"]], YES);
-    [self add:app to:gen tap:^{
+    [self add:ValueCell(@"App", [RFStore nameFor:r[@"app"]], YES) to:gen tap:^{
         RFAppPicker *p = [RFAppPicker new];
         p.title = @"App";
         p.chosen = [NSMutableSet setWithObject:ws.record[@"app"] ?: @""];
@@ -575,33 +963,40 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
         ws.record[@"speed"] = @(v); [ws save];
     }) to:rep tap:nil];
 
-    RFSection *timing = [self section:@"Pauses" footer:@"Makes the pauses between touches shorter or longer. The touches themselves keep their length."];
+    RFSection *timing = [self section:@"Pauses" footer:@"Makes the waits before all steps shorter or longer."];
     [self add:ButtonCell(@"Halve Pauses (÷2)", NO) to:timing tap:^{ [ws scaleWaits:0.5]; }];
     [self add:ButtonCell(@"Double Pauses (×2)", NO) to:timing tap:^{ [ws scaleWaits:2]; }];
 
-    NSArray *strokes = r[@"strokes"];
-    RFSection *list = [self section:[NSString stringWithFormat:@"Touches (%lu) · %@", (unsigned long)strokes.count, Secs([RFStore lengthOf:r])]
-                             footer:@"Tap a touch to move it, change its time or make it wait for an image."];
-    for (NSInteger i = 0; i < (NSInteger)strokes.count; i++) {
-        NSDictionary *s = strokes[i];
+    RFSection *list = [self section:[NSString stringWithFormat:@"Steps (%lu) · %@", (unsigned long)self.steps.count, Secs([RFStore lengthOf:@{@"steps": self.steps}])]
+                             footer:@"Tap a step to edit it. Tap Edit (top right) to reorder or delete steps."];
+    self.stepsSection = (NSInteger)self.sections.count - 1;
+    for (NSInteger i = 0; i < (NSInteger)self.steps.count; i++) {
+        NSDictionary *s = self.steps[i];
+        NSString *type = s[@"type"] ?: @"touch", *kind = [RFStore kindOf:s];
         UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         UIListContentConfiguration *cfg = [UIListContentConfiguration subtitleCellConfiguration];
-        BOOL img = [s[@"cond"][@"on"] boolValue];
-        cfg.text = [NSString stringWithFormat:@"%ld. %@", (long)i + 1, [RFStore kindOf:s]];
-        cfg.secondaryText = [NSString stringWithFormat:@"at %@ · %@%@", Secs([s[@"start"] doubleValue]), Secs([RFStore durationOf:s]), img ? @" · waits for image" : @""];
+        cfg.text = [NSString stringWithFormat:@"%ld. %@", (long)i + 1, [s[@"name"] length] ? s[@"name"] : kind];
+        NSString *d = [self describe:s];
+        cfg.secondaryText = [s[@"name"] length] && ![type isEqualToString:@"label"] ? [NSString stringWithFormat:@"%@%@%@", kind, d.length ? @" · " : @"", d] : d;
         cfg.secondaryTextProperties.color = UIColor.secondaryLabelColor;
-        NSString *kind = [RFStore kindOf:s];
-        cfg.image = [UIImage systemImageNamed:img ? @"photo" : [kind isEqualToString:@"Swipe"] ? @"hand.draw" : [kind isEqualToString:@"Long press"] ? @"hand.point.up" : @"hand.tap"];
-        cfg.imageProperties.tintColor = img ? UIColor.systemOrangeColor : RFTint();
+        UIImage *thumb = s[@"shot"] ? [RFStore thumbFor:self.record[@"id"] shot:s[@"shot"]] : nil;
+        if (thumb) {
+            cfg.image = thumb;
+            cfg.imageProperties.maximumSize = CGSizeMake(30, 52);
+            cfg.imageProperties.cornerRadius = 4;
+        } else {
+            NSString *sym = [type isEqualToString:@"label"] ? @"flag.fill" : [type isEqualToString:@"goto"] ? @"arrow.uturn.up" :
+                            [type isEqualToString:@"wait"] ? @"hourglass" : [type isEqualToString:@"if"] ? @"eye" :
+                            [kind isEqualToString:@"Swipe"] ? @"hand.draw" : @"hand.tap";
+            cfg.image = [UIImage systemImageNamed:sym];
+            cfg.imageProperties.tintColor = [type isEqualToString:@"label"] ? UIColor.systemGreenColor : RFTint();
+        }
         c.contentConfiguration = cfg;
         c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        [self add:c to:list tap:^{
-            RFStrokeController *sc = [RFStrokeController new];
-            sc.record = ws.record;
-            sc.index = i;
-            [ws.navigationController pushViewController:sc animated:YES];
-        }];
+        [self add:c to:list tap:^{ [ws openStep:i]; }];
     }
+    UITableViewCell *addCell = ButtonCell(@"＋ Add Step", NO);
+    [self add:addCell to:list tap:^{ [ws addStep]; }];
 
     RFSection *more = [self section:nil footer:nil];
     [self add:ButtonCell(@"Share Record…", NO) to:more tap:^{
@@ -627,17 +1022,32 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     }];
 }
 
-- (UISwipeActionsConfiguration *)tableView:(UITableView *)t trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
-    RFSection *s = self.sections[ip.section];
-    if (![s.header hasPrefix:@"Touches"]) return nil;
-    __weak typeof(self) ws = self;
-    UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Delete" handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
-        [ws.record[@"strokes"] removeObjectAtIndex:ip.row];
-        [ws save];
-        [ws rebuild];
-        done(YES);
-    }];
-    return [UISwipeActionsConfiguration configurationWithActions:@[del]];
+// reorder and delete steps (only in the Steps section, not the Add row)
+- (BOOL)isStepRow:(NSIndexPath *)ip { return ip.section == self.stepsSection && ip.row < (NSInteger)self.steps.count; }
+- (BOOL)tableView:(UITableView *)t canEditRowAtIndexPath:(NSIndexPath *)ip { return [self isStepRow:ip]; }
+- (BOOL)tableView:(UITableView *)t canMoveRowAtIndexPath:(NSIndexPath *)ip { return [self isStepRow:ip]; }
+- (UITableViewCellEditingStyle)tableView:(UITableView *)t editingStyleForRowAtIndexPath:(NSIndexPath *)ip {
+    return [self isStepRow:ip] ? UITableViewCellEditingStyleDelete : UITableViewCellEditingStyleNone;
+}
+- (BOOL)tableView:(UITableView *)t shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip { return [self isStepRow:ip]; }
+- (NSIndexPath *)tableView:(UITableView *)t targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)from toProposedIndexPath:(NSIndexPath *)to {
+    if (to.section < self.stepsSection) return [NSIndexPath indexPathForRow:0 inSection:self.stepsSection];
+    if (to.section > self.stepsSection || to.row >= (NSInteger)self.steps.count)
+        return [NSIndexPath indexPathForRow:(NSInteger)self.steps.count - 1 inSection:self.stepsSection];
+    return to;
+}
+- (void)tableView:(UITableView *)t moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
+    id s = self.steps[from.row];
+    [self.steps removeObjectAtIndex:from.row];
+    [self.steps insertObject:s atIndex:to.row];
+    [self save];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self rebuild]; });
+}
+- (void)tableView:(UITableView *)t commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)ip {
+    if (style != UITableViewCellEditingStyleDelete || ![self isStepRow:ip]) return;
+    [self.steps removeObjectAtIndex:ip.row];
+    [self save];
+    [self rebuild];
 }
 @end
 
@@ -744,7 +1154,9 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"Reflex";
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] style:UIBarButtonItemStylePlain target:self action:@selector(openSettings)];
+    UIBarButtonItem *gear = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"gearshape"] style:UIBarButtonItemStylePlain target:self action:@selector(openSettings)];
+    UIBarButtonItem *plus = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(newRecord)];
+    self.navigationItem.rightBarButtonItems = @[gear, plus];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.arrow.down"] style:UIBarButtonItemStylePlain target:self action:@selector(pickImport)];
     UIRefreshControl *rc = [UIRefreshControl new];
     [rc addTarget:self action:@selector(pulled:) forControlEvents:UIControlEventValueChanged];
@@ -765,6 +1177,28 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     self.apps = order;
     self.byApp = by;
     [self.tableView reloadData];
+}
+// "+": an empty record for an app, to build from steps and screenshots
+- (void)newRecord {
+    RFAppPicker *p = [RFAppPicker new];
+    p.title = @"New Record For…";
+    p.chosen = [NSMutableSet set];
+    __weak typeof(self) ws = self;
+    p.done = ^(NSArray *ids) {
+        NSString *app = ids.firstObject;
+        if (!app) return;
+        NSInteger n = 1;
+        for (NSDictionary *r in [RFStore allRecords]) if ([r[@"app"] isEqualToString:app]) n++;
+        CGRect fixed = UIScreen.mainScreen.fixedCoordinateSpace.bounds;
+        NSString *rid = NSUUID.UUID.UUIDString;
+        NSDictionary *rec = @{@"version": @2, @"id": rid, @"label": [NSString stringWithFormat:@"Script %ld", (long)n], @"app": app,
+                              @"appName": [RFStore nameFor:app], @"scope": @0, @"page": @(RFPageMain), @"repeat": @1, @"interval": @0,
+                              @"speed": @1.0, @"created": @((long long)NSDate.date.timeIntervalSince1970),
+                              @"screen": @[@(fixed.size.width), @(fixed.size.height)], @"steps": @[]};
+        [RFStore saveRecord:rec];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [ws openRecord:rid]; });
+    };
+    [self.navigationController pushViewController:p animated:YES];
 }
 - (void)openSettings { [self.navigationController pushViewController:[RFSettingsController new] animated:YES]; }
 - (void)openRecord:(NSString *)rid {
@@ -804,8 +1238,9 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     if (s == 0) return @"The floating console over your apps. It's turned on each time you open Reflex. You can also add the Reflex toggle in Settings → Control Center.";
     if (self.apps.count) return nil;
     return @"No records yet.\n\nOpen any app and use the floating console: tap ● on its lower button to record your touches, tap it again to stop. "
-            "Tap ▶ to replay. Tap the upper button to choose a record, double-tap it to switch pages, hold it to edit the record here. "
-            "Drag the lower button to move the console.";
+            "Tap ▶ to replay. Tap or flick the upper button to choose a record (past New Recording comes 📷 Screenshot), double-tap it to switch pages, "
+            "hold it to edit the record here. Drag the lower button to move the console.\n\n"
+            "Or tap + to build a script from steps: taps, image checks (\"if this is on screen, tap it or go to…\"), labels, go to, waits.";
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
     if (ip.section == 0) {
@@ -822,12 +1257,13 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     UIListContentConfiguration *cfg = [UIListContentConfiguration subtitleCellConfiguration];
     cfg.text = r[@"label"];
     NSInteger rep = r[@"repeat"] ? [r[@"repeat"] integerValue] : 1;
-    NSUInteger n = [r[@"strokes"] count], images = 0;
-    for (NSDictionary *s in r[@"strokes"]) if ([s[@"cond"][@"on"] boolValue]) images++;
+    NSArray *steps = RFStepsOf(r);
+    NSUInteger n = steps.count, images = 0;
+    for (NSDictionary *s in steps) if ([s[@"cond"][@"on"] boolValue] || [s[@"type"] isEqualToString:@"if"]) images++;
     NSMutableArray *parts = [NSMutableArray arrayWithObjects:RFPageName([r[@"page"] integerValue]),
-                             [NSString stringWithFormat:@"%lu touches", (unsigned long)n], Secs([RFStore lengthOf:r]), nil];
+                             [NSString stringWithFormat:@"%lu steps", (unsigned long)n], Secs([RFStore lengthOf:r]), nil];
     if (rep != 1) [parts addObject:rep == 0 ? @"∞" : [NSString stringWithFormat:@"%ld×", (long)rep]];
-    if (images) [parts addObject:[NSString stringWithFormat:@"%lu images", (unsigned long)images]];
+    if (images) [parts addObject:[NSString stringWithFormat:@"%lu image checks", (unsigned long)images]];
     if ([r[@"scope"] integerValue] == 1) [parts addObject:@"all apps"];
     cfg.secondaryText = [parts componentsJoinedByString:@" · "];
     cfg.secondaryTextProperties.color = UIColor.secondaryLabelColor;
