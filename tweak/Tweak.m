@@ -988,7 +988,7 @@ static RFConsoleController *gConsole;
         self.action.textColor = UIColor.whiteColor;
     } else if ([it[@"id"] isEqualToString:@"shot"]) {
         // white, minimal camera outline
-        CGFloat pt = round(self.action.font.pointSize * 0.85);
+        CGFloat pt = round(self.action.font.pointSize * 1.1);
         UIImage *cam = [[UIImage systemImageNamed:@"camera" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightLight]]
                          imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
         if (cam) {
