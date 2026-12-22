@@ -14,7 +14,7 @@
           "markdown": "Record your touches and replay them with one tap, like **FRep (Finger Replayer)** on Android.\n\n- **Floating console** with two buttons: the upper one chooses a record (tap or flick; double-tap switches page Main/Sub/Back; hold to edit), the lower one records ● or replays ▶ (drag it to move the console)\n- Records **every touch**: taps, swipes, long presses, several fingers, with their exact timing\n- **Repeat** (or until stopped), **speed**, pause between repeats, start delay\n- Records per app, or for **all apps**\n- **Scripts of named steps**: taps, swipes, **image checks** (if found: tap it / go to / stop, else …), labels, go to (loops), waits\n- **Screenshot mode** on the console: take screenshots while playing and turn them into steps\n- **Zoomable editor**: place touches and draw image boxes exactly\n- **Image matching**: wait until the screen shows an image before a touch, at the same place or anywhere, and touch where it was found\n- Stop a replay by touching the screen or pressing a button\n- Recording modes **Simple** and **Till Gap**, Edit after Recording, restricted apps\n- Share and import records (.reflex)\n\nOpen the **Reflex** app for your records and settings."
         },
         { "class": "DepictionSeparatorView" },
-        { "class": "DepictionTableTextView", "title": "Version", "text": "1.6.1" },
+        { "class": "DepictionTableTextView", "title": "Version", "text": "1.7.0" },
         { "class": "DepictionTableTextView", "title": "Compatibility", "text": "iOS 15, 16 and 17 (Dopamine & RootHide)" },
         { "class": "DepictionTableTextView", "title": "Price", "text": "Free" },
         { "class": "DepictionTableTextView", "title": "License", "text": "GPL-3.0" },
