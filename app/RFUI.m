@@ -21,6 +21,18 @@ static NSString *Secs(double s) {
     return [NSString stringWithFormat:@"%d:%02d", (int)s / 60, (int)s % 60];
 }
 
+// a straight swipe from (x0, y0) to (x1, y1) in 0..1 of the screen, sampled at 60 per second
+static NSMutableArray *RFSwipePoints(double x0, double y0, double x1, double y1, double dur) {
+    dur = MAX(0.05, dur);
+    int n = MAX(2, (int)ceil(dur * 60) + 1);
+    NSMutableArray *pts = [NSMutableArray array];
+    for (int i = 0; i < n; i++) {
+        double t = (double)i / (n - 1);
+        [pts addObject:@[@(round(t * dur * 1000) / 1000), @(x0 + (x1 - x0) * t), @(y0 + (y1 - y0) * t)]];
+    }
+    return pts;
+}
+
 #pragma mark - Form cells
 
 // A cell whose control calls back with the new value.
@@ -153,6 +165,34 @@ static RFFormCell *TextCell(NSString *placeholder, NSString *text, void (^change
         [f.bottomAnchor constraintEqualToAnchor:c.contentView.bottomAnchor constant:-11],
     ]];
     c.onChange = ^(id v) { change(v); };
+    return c;
+}
+
+// a title with a number field on the right
+static RFFormCell *NumberCell(NSString *title, double value, NSString *unit, void (^change)(double)) {
+    RFFormCell *c = [[RFFormCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    c.textLabel.text = title;
+    UITextField *f = [[UITextField alloc] initWithFrame:CGRectMake(0, 0, 110, 32)];
+    f.text = [NSString stringWithFormat:@"%g", round(value * 100) / 100];
+    f.textAlignment = NSTextAlignmentRight;
+    f.keyboardType = UIKeyboardTypeDecimalPad;
+    f.font = [UIFont monospacedDigitSystemFontOfSize:16 weight:UIFontWeightRegular];
+    f.textColor = RFTint();
+    f.borderStyle = UITextBorderStyleRoundedRect;
+    UILabel *u = [UILabel new];
+    u.text = unit;
+    u.font = [UIFont systemFontOfSize:13];
+    u.textColor = UIColor.secondaryLabelColor;
+    [u sizeToFit];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:unit.length ? @[f, u] : @[f]];
+    row.spacing = 6;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.frame = CGRectMake(0, 0, 110 + (unit.length ? u.bounds.size.width + 6 : 0), 32);
+    [f.widthAnchor constraintEqualToConstant:110].active = YES;
+    c.accessoryView = row;
+    [f addTarget:c action:@selector(edited:) forControlEvents:UIControlEventEditingDidEnd];
+    c.onChange = ^(id v) { change([[v stringByReplacingOccurrencesOfString:@"," withString:@"."] doubleValue]); };
     return c;
 }
 
@@ -361,6 +401,8 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 @property (nonatomic, copy) NSArray *points, *rect;
 @property (nonatomic) BOOL boxMode;             // NO: place the touch, YES: draw the box
 @property (nonatomic) BOOL allowBoth;           // a segmented switch between the two
+@property (nonatomic) BOOL swipeMode;           // one-finger drag draws a swipe (start → end)
+@property (nonatomic) double swipeDuration;
 @property (nonatomic, copy) void (^done)(NSArray *points, NSArray *rect);
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, strong) UIView *canvas;
@@ -384,7 +426,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
         seg.selectedSegmentIndex = self.boxMode ? 1 : 0;
         [seg addTarget:self action:@selector(modeChanged:) forControlEvents:UIControlEventValueChanged];
         self.navigationItem.titleView = seg;
-    } else self.title = self.boxMode ? @"Draw the Box" : @"Place the Touch";
+    } else self.title = self.swipeMode ? @"Draw the Swipe" : self.boxMode ? @"Draw the Box" : @"Place the Touch";
 
     self.scroll = [[UIScrollView alloc] initWithFrame:self.view.bounds];
     self.scroll.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -424,6 +466,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     [self updateHint];
 }
 - (void)updateHint {
+    if (self.swipeMode) { self.hint.text = @"Drag with one finger from where the swipe starts to where it ends.\nPinch to zoom, two fingers to move."; return; }
     self.hint.text = self.boxMode ? @"Drag the box's edges or corners to resize it, inside to move it,\noutside to draw a new one. Pinch to zoom, two fingers to move." :
                                     @"Tap where the touch should go.\nPinch to zoom, two fingers to move.";
 }
@@ -476,10 +519,18 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     [self.overlay setNeedsDisplay];
 }
 - (void)tap:(UITapGestureRecognizer *)g {
-    if (!self.boxMode) [self placeTouchAt:[self unitPoint:g]];
+    if (!self.boxMode && !self.swipeMode) [self placeTouchAt:[self unitPoint:g]];
 }
 - (void)drag:(UIPanGestureRecognizer *)g {
     CGPoint u = [self unitPoint:g];
+    if (self.swipeMode) {
+        if (g.state == UIGestureRecognizerStateBegan) _boxStart = u;
+        if (hypot(u.x - _boxStart.x, u.y - _boxStart.y) < 0.01) return;
+        self.points = RFSwipePoints(_boxStart.x, _boxStart.y, u.x, u.y, self.swipeDuration > 0 ? self.swipeDuration : 0.3);
+        self.overlay.points = self.points;
+        [self.overlay setNeedsDisplay];
+        return;
+    }
     if (!self.boxMode) { [self placeTouchAt:u]; return; }
     CGSize b = self.overlay.bounds.size;
     if (g.state == UIGestureRecognizerStateBegan) {
@@ -531,6 +582,16 @@ static void PresentZoom(UIViewController *from, UIImage *img, CGSize screen, NSA
                         void (^done)(NSArray *points, NSArray *rect)) {
     RFZoomEditor *z = [RFZoomEditor new];
     z.image = img; z.screen = screen; z.points = points; z.rect = rect; z.boxMode = box; z.allowBoth = both; z.done = done;
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:z];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    nav.navigationBar.barStyle = UIBarStyleBlack;
+    [from presentViewController:nav animated:YES completion:nil];
+}
+
+static void PresentSwipe(UIViewController *from, UIImage *img, CGSize screen, NSArray *points, double duration, void (^done)(NSArray *points)) {
+    RFZoomEditor *z = [RFZoomEditor new];
+    z.image = img; z.screen = screen; z.points = points; z.swipeMode = YES; z.swipeDuration = duration;
+    z.done = ^(NSArray *pts, NSArray *rect) { done(pts); };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:z];
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
     nav.navigationBar.barStyle = UIBarStyleBlack;
@@ -735,6 +796,17 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
             [ws save]; [ws rebuild];
         });
     }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"A Swipe" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        PresentSwipe(ws, [ws shotImage], [ws screen], nil, 0.3, ^(NSArray *pts) {
+            if (!pts) return;
+            NSMutableDictionary *st = ws.step;
+            st[@"type"] = @"touch";
+            st[@"points"] = [pts mutableCopy];
+            st[@"cond"] = [@{@"on": @NO, @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)} mutableCopy];
+            st[@"cond"][@"rect"] = [ws boxAroundTouch:60];
+            [ws save]; [ws rebuild];
+        });
+    }]];
     [a addAction:[UIAlertAction actionWithTitle:@"An Image Check" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
         PresentZoom(ws, [ws shotImage], [ws screen], nil, nil, YES, NO, ^(NSArray *pts, NSArray *rect) {
             if (!rect) return;
@@ -845,8 +917,7 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
 
 - (void)buildTouch:(NSMutableDictionary *)s {
     __weak typeof(self) ws = self;
-    RFSection *info = [self section:@"Touch" footer:@"Tap the picture to zoom in and place the touch exactly."];
-    [self add:ValueCell(@"Length", Secs([RFStore durationOf:s]), NO) to:info tap:nil];
+    [self buildPosition:s];
     if (![self shotPath]) {
         [self section:@"Image" footer:@"This touch has no screen picture, so it can't wait for an image. Choose one below, or record with Settings → Save Screens While Recording on."];
         return;
@@ -877,6 +948,64 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
         [self add:ValueCell(@"Go To", DestText(self.steps, c, @"failTarget", @"failLabel"), YES) to:f tap:^{
             PickStep(ws, ws.steps, ws.index, ^(NSString *sid) { c[@"failTarget"] = sid; [c removeObjectForKey:@"failLabel"]; [ws save]; [ws rebuild]; });
         }];
+}
+
+// Where the touch goes, in screen points (portrait), editable as numbers.
+// A tap or long press keeps its shape when moved; a swipe becomes a straight line from start to end.
+- (void)buildPosition:(NSMutableDictionary *)s {
+    __weak typeof(self) ws = self;
+    CGSize scr = [self screen];
+    NSArray *pts = s[@"points"];
+    if (!pts.count) return;
+    NSString *kind = [RFStore kindOf:s];
+    BOOL swipe = [kind isEqualToString:@"Swipe"];
+    NSArray *p0 = pts.firstObject, *p1 = pts.lastObject;
+    double dur = [RFStore durationOf:s];
+    RFSection *pos = [self section:swipe ? @"Swipe" : @"Touch"
+                            footer:swipe ? [NSString stringWithFormat:@"Points on a %.0f × %.0f screen (0,0 is the top left). Changing a number makes the swipe a straight line.", scr.width, scr.height] :
+                                           [NSString stringWithFormat:@"Points on a %.0f × %.0f screen (0,0 is the top left).", scr.width, scr.height]];
+    void (^setLine)(double, double, double, double, double) = ^(double x0, double y0, double x1, double y1, double d) {
+        ws.step[@"points"] = RFSwipePoints(MIN(1, MAX(0, x0 / scr.width)), MIN(1, MAX(0, y0 / scr.height)),
+                                           MIN(1, MAX(0, x1 / scr.width)), MIN(1, MAX(0, y1 / scr.height)), d);
+        [ws save]; [ws rebuild];
+    };
+    if (swipe) {
+        double x0 = [p0[1] doubleValue] * scr.width, y0 = [p0[2] doubleValue] * scr.height, x1 = [p1[1] doubleValue] * scr.width, y1 = [p1[2] doubleValue] * scr.height;
+        [self add:NumberCell(@"Start X", x0, @"pt", ^(double v) { setLine(v, y0, x1, y1, dur); }) to:pos tap:nil];
+        [self add:NumberCell(@"Start Y", y0, @"pt", ^(double v) { setLine(x0, v, x1, y1, dur); }) to:pos tap:nil];
+        [self add:NumberCell(@"End X", x1, @"pt", ^(double v) { setLine(x0, y0, v, y1, dur); }) to:pos tap:nil];
+        [self add:NumberCell(@"End Y", y1, @"pt", ^(double v) { setLine(x0, y0, x1, v, dur); }) to:pos tap:nil];
+        [self add:NumberCell(@"Duration", dur, @"s", ^(double v) { setLine(x0, y0, x1, y1, MAX(0.05, v)); }) to:pos tap:nil];
+    } else {
+        double x = [p0[1] doubleValue] * scr.width, y = [p0[2] doubleValue] * scr.height;
+        void (^moveTo)(double, double) = ^(double nx, double ny) {
+            double dx = nx / scr.width - [p0[1] doubleValue], dy = ny / scr.height - [p0[2] doubleValue];
+            NSMutableArray *m = [NSMutableArray array];
+            for (NSArray *p in ws.step[@"points"]) [m addObject:@[p[0], @(MIN(1, MAX(0, [p[1] doubleValue] + dx))), @(MIN(1, MAX(0, [p[2] doubleValue] + dy)))]];
+            ws.step[@"points"] = m; [ws save]; [ws rebuild];
+        };
+        [self add:NumberCell(@"X", x, @"pt", ^(double v) { moveTo(v, y); }) to:pos tap:nil];
+        [self add:NumberCell(@"Y", y, @"pt", ^(double v) { moveTo(x, v); }) to:pos tap:nil];
+        [self add:NumberCell(@"Hold", dur, @"s", ^(double v) {
+            v = MAX(0.02, v);
+            NSArray *old = ws.step[@"points"];
+            double d0 = MAX(0.001, [RFStore durationOf:ws.step]);
+            NSMutableArray *m = [NSMutableArray array];
+            if (old.count < 2) { [m addObject:old.firstObject]; [m addObject:@[@(v), old.firstObject[1], old.firstObject[2]]]; }
+            else for (NSArray *p in old) [m addObject:@[@(round([p[0] doubleValue] / d0 * v * 1000) / 1000), p[1], p[2]]];
+            ws.step[@"points"] = m; [ws save]; [ws rebuild];
+        }) to:pos tap:nil];
+    }
+    [self add:ButtonCell(@"Place Tap on Screenshot…", NO) to:pos tap:^{
+        PresentZoom(ws, [ws shotImage], [ws screen], ws.step[@"points"], nil, NO, NO, ^(NSArray *p, NSArray *r) {
+            if (p) { ws.step[@"points"] = [p mutableCopy]; [ws save]; [ws rebuild]; }
+        });
+    }];
+    [self add:ButtonCell(@"Draw Swipe on Screenshot…", NO) to:pos tap:^{
+        PresentSwipe(ws, [ws shotImage], [ws screen], ws.step[@"points"], swipe ? dur : 0.3, ^(NSArray *p) {
+            if (p) { ws.step[@"points"] = [p mutableCopy]; [ws save]; [ws rebuild]; }
+        });
+    }];
 }
 
 - (void)buildLoop:(NSMutableDictionary *)s {
@@ -1444,15 +1573,16 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 #pragma mark presets (the "Insert" list)
 - (NSArray<NSDictionary *> *)presetList {
     return @[
-        @{@"t": @"Touch Screen", @"d": @"A tap, placed on a screenshot", @"i": @"hand.tap.fill", @"c": @0x1A73D9},
-        @{@"t": @"Image: Tap It", @"d": @"Find it (anywhere, 90%), tap it", @"i": @"eye.fill", @"c": @0x2A3BAE},
-        @{@"t": @"Image: Branch", @"d": @"Found → go to item, else → next", @"i": @"eye.trianglebadge.exclamationmark.fill", @"c": @0x2A3BAE},
-        @{@"t": @"Loop / Section", @"d": @"Repeat the next items N times", @"i": @"repeat", @"c": @0xF2A20C},
-        @{@"t": @"Loop While Image Shown", @"d": @"Repeat the next items while it's on screen", @"i": @"repeat.circle.fill", @"c": @0xF2A20C},
-        @{@"t": @"Wait", @"d": @"Pause 1 s", @"i": @"pause.fill", @"c": @0xF2A20C},
-        @{@"t": @"Go To Item", @"d": @"Jump to another item", @"i": @"arrow.uturn.up", @"c": @0xF2A20C},
-        @{@"t": @"Finish", @"d": @"End this run (Repeat goes on)", @"i": @"flag.checkered", @"c": @0xE5484D},
-        @{@"t": @"Abort", @"d": @"Stop the replay", @"i": @"xmark.octagon.fill", @"c": @0xE5484D},
+        @{@"p": @0, @"t": @"Touch Screen", @"d": @"A tap, placed on a screenshot", @"i": @"hand.tap.fill", @"c": @0x1A73D9},
+        @{@"p": @9, @"t": @"Swipe", @"d": @"Drawn on a screenshot, fine-tune by numbers", @"i": @"hand.draw.fill", @"c": @0x1A73D9},
+        @{@"p": @1, @"t": @"Image: Tap It", @"d": @"Find it (anywhere, 90%), tap it", @"i": @"eye.fill", @"c": @0x2A3BAE},
+        @{@"p": @2, @"t": @"Image: Branch", @"d": @"Found → go to item, else → next", @"i": @"eye.trianglebadge.exclamationmark.fill", @"c": @0x2A3BAE},
+        @{@"p": @3, @"t": @"Loop / Section", @"d": @"Repeat the next items N times", @"i": @"repeat", @"c": @0xF2A20C},
+        @{@"p": @4, @"t": @"Loop While Image Shown", @"d": @"Repeat the next items while it's on screen", @"i": @"repeat.circle.fill", @"c": @0xF2A20C},
+        @{@"p": @5, @"t": @"Wait", @"d": @"Pause 1 s", @"i": @"pause.fill", @"c": @0xF2A20C},
+        @{@"p": @6, @"t": @"Go To Item", @"d": @"Jump to another item", @"i": @"arrow.uturn.up", @"c": @0xF2A20C},
+        @{@"p": @7, @"t": @"Finish", @"d": @"End this run (Repeat goes on)", @"i": @"flag.checkered", @"c": @0xE5484D},
+        @{@"p": @8, @"t": @"Abort", @"d": @"Stop the replay", @"i": @"xmark.octagon.fill", @"c": @0xE5484D},
     ];
 }
 - (NSMutableDictionary *)makePreset:(NSInteger)p {
@@ -1470,9 +1600,10 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         case 5: st = [@{@"type": @"wait", @"name": @"", @"delay": @0, @"seconds": @1.0} mutableCopy]; break;
         case 6: st = [@{@"type": @"goto", @"name": @"", @"delay": @0, @"max": @0} mutableCopy]; break;
         case 7: st = [@{@"type": @"finish", @"name": @"", @"delay": @0} mutableCopy]; break;
+        case 9: st = [@{@"type": @"touch", @"name": @"", @"delay": @1.0, @"points": RFSwipePoints(0.5, 0.7, 0.5, 0.3, 0.3)} mutableCopy]; break;
         default: st = [@{@"type": @"stop", @"name": @"", @"delay": @0} mutableCopy]; break;
     }
-    if (shot && (p <= 2 || p == 4)) st[@"shot"] = shot;
+    if (shot && (p <= 2 || p == 4 || p == 9)) st[@"shot"] = shot;
     st[@"id"] = RFNewStepID();
     return st;
 }
@@ -1505,7 +1636,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     }
     [self change:^{ [self insertStep:st at:at joinAfter:before ? -1 : i]; self.selected = at; }];
     [self.list scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:self.selected inSection:0] atScrollPosition:UITableViewScrollPositionMiddle animated:YES];
-    if (p == 6) [self openStep:at];   // choose where it goes
+    if (p == 6 || p == 9) [self openStep:at];   // choose where it goes / draw the swipe
 }
 - (UIMenu *)insertMenuAt:(NSInteger)i before:(BOOL)before {
     NSMutableArray *acts = [NSMutableArray array];
@@ -1513,7 +1644,8 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     __weak typeof(self) ws = self;
     for (NSUInteger p = 0; p < list.count; p++) {
         UIImage *img = [[UIImage systemImageNamed:list[p][@"i"]] imageWithTintColor:Hex([list[p][@"c"] unsignedIntValue]) renderingMode:UIImageRenderingModeAlwaysOriginal];
-        UIAction *a = [UIAction actionWithTitle:list[p][@"t"] image:img identifier:nil handler:^(UIAction *x) { [ws applyPreset:p at:i before:before]; }];
+        NSInteger code = [list[p][@"p"] integerValue];
+        UIAction *a = [UIAction actionWithTitle:list[p][@"t"] image:img identifier:nil handler:^(UIAction *x) { [ws applyPreset:code at:i before:before]; }];
         a.subtitle = list[p][@"d"];
         [acts addObject:a];
     }
@@ -1720,7 +1852,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         NSArray *list = [self presetList];
         NSInteger last = (NSInteger)self.steps.count - 1;
         for (NSUInteger p = 0; p < list.count; p++)
-            [a addAction:[UIAlertAction actionWithTitle:list[p][@"t"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { [self applyPreset:p at:last before:NO]; }]];
+            [a addAction:[UIAlertAction actionWithTitle:list[p][@"t"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { [self applyPreset:[list[p][@"p"] integerValue] at:last before:NO]; }]];
         [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
         a.popoverPresentationController.sourceView = self.list;
         [self presentViewController:a animated:YES completion:nil];
