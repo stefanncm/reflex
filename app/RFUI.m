@@ -2114,17 +2114,6 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     NSMutableDictionary *r = self.record;
     __weak typeof(self) ws = self;
 
-    RFSection *list = [self section:@"Script" footer:@"Taps, swipes, image checks, loops, jumps and waits, run one after the other."];
-    self.stepsSection = -1;
-    UITableViewCell *sc = ValueCell(@"Edit Script", [NSString stringWithFormat:@"%lu steps · %@", (unsigned long)self.steps.count, Secs([RFStore lengthOf:@{@"steps": self.steps}])], YES);
-    sc.imageView.image = [UIImage systemImageNamed:@"list.bullet.rectangle.portrait"];
-    [self add:sc to:list tap:^{
-        RFScriptEditor *e = [RFScriptEditor new];
-        e.record = ws.record;
-        e.steps = ws.steps;
-        [ws.navigationController pushViewController:e animated:YES];
-    }];
-
     RFSection *gen = [self section:nil footer:@"The label is shown on the console. \"All Apps\" shows this record in every app."];
     [self add:TextCell(@"Label", r[@"label"], ^(NSString *t) { ws.record[@"label"] = t.length ? t : @"Rec"; ws.title = ws.record[@"label"]; [ws save]; }) to:gen tap:nil];
     [self add:ValueCell(@"App", [RFStore nameFor:r[@"app"]], YES) to:gen tap:^{
@@ -2135,6 +2124,17 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         [ws.navigationController pushViewController:p animated:YES];
     }];
     [self add:SegmentCell(@[@"This App", @"All Apps"], [r[@"scope"] integerValue], ^(NSInteger i) { ws.record[@"scope"] = @(i); [ws save]; }) to:gen tap:nil];
+
+    RFSection *list = [self section:@"Script" footer:@"Taps, swipes, image checks, loops, jumps and waits, run one after the other."];
+    self.stepsSection = -1;
+    UITableViewCell *sc = ValueCell(@"Edit Script", [NSString stringWithFormat:@"%lu steps · %@", (unsigned long)self.steps.count, Secs([RFStore lengthOf:@{@"steps": self.steps}])], YES);
+    sc.imageView.image = [UIImage systemImageNamed:@"list.bullet.rectangle.portrait"];
+    [self add:sc to:list tap:^{
+        RFScriptEditor *e = [RFScriptEditor new];
+        e.record = ws.record;
+        e.steps = ws.steps;
+        [ws.navigationController pushViewController:e animated:YES];
+    }];
 
     RFSection *page = [self section:@"Console Page" footer:@"Double-tap the console's upper button to switch between pages."];
     [self add:SegmentCell(@[@"Main", @"Sub", @"Back"], [r[@"page"] integerValue], ^(NSInteger i) { ws.record[@"page"] = @(i); [ws save]; }) to:page tap:nil];
