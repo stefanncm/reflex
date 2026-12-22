@@ -11,9 +11,7 @@
 
 @implementation RFAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
-    // opening Reflex turns the console on, so you can go straight to your app or game
-    NSMutableDictionary *st = [RFStore settings];
-    if (![st[@"consoleVisible"] boolValue] || ![st[@"enabled"] boolValue]) { st[@"consoleVisible"] = @YES; st[@"enabled"] = @YES; [RFStore saveSettings:st]; }
+    // the console is shown only by the Show Console switch or the Control Center button
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.home = [RFRecordsController new];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:self.home];
