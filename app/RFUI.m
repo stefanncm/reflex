@@ -1,3 +1,4 @@
+#import <objc/runtime.h>
 #import <objc/message.h>
 // Reflex - Copyright (C) 2026 stefanncm
 // Licensed under the GNU General Public License v3.0 or later. See LICENSE.
@@ -228,6 +229,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 @implementation RFSection
 @end
 
+static __weak UIView *gTappedRow;   // the form row tapped last (popup menus open from it)
 @interface RFFormController : UITableViewController
 @property (nonatomic, strong) NSMutableArray<RFSection *> *sections;
 - (void)build;   // subclasses: fill sections
@@ -268,6 +270,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return self.sections[s].header; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s { return self.sections[s].footer; }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    gTappedRow = [t cellForRowAtIndexPath:ip];
     [t deselectRowAtIndexPath:ip animated:YES];
     void (^tap)(void) = self.sections[ip.section].rows[ip.row].tap;
     if (tap) tap();
@@ -637,19 +640,20 @@ static NSString *DestText(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     if ([d[labelKey] length]) return [@"Label " stringByAppendingString:d[labelKey]];
     return @"Choose step…";
 }
+static void PresentCompactMenu(UIViewController *vc, UIButton *anchor, UIMenu *m, UIView *src);
+static UIImage *StepMenuImage(NSString *rid, NSDictionary *s);
+// Destination picker: the iOS popup menu, every item with its picture on the left.
 static void PickStep(UIViewController *vc, NSArray *steps, NSInteger current, void (^picked)(NSString *sid)) {
     if (!steps.count) return;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Go To Step" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSUInteger i = 0; i < steps.count && i < 120; i++) {
+    NSString *rid = [vc respondsToSelector:@selector(record)] ? [(id)vc record][@"id"] : nil;
+    NSMutableArray *acts = [NSMutableArray array];
+    for (NSUInteger i = 0; i < steps.count && i < 200; i++) {
         if ((NSInteger)i == current) continue;
         NSString *sid = steps[i][@"id"];
-        UIAlertAction *act = [UIAlertAction actionWithTitle:StepTitle(steps, i) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { picked(sid); }];
-        [a addAction:act];
+        [acts addObject:[UIAction actionWithTitle:StepTitle(steps, i) image:StepMenuImage(rid, steps[i]) identifier:nil handler:^(UIAction *x) { picked(sid); }]];
     }
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
-    a.popoverPresentationController.sourceView = vc.view;
-    a.popoverPresentationController.sourceRect = CGRectMake(vc.view.bounds.size.width / 2, vc.view.bounds.size.height / 2, 1, 1);
-    [vc presentViewController:a animated:YES completion:nil];
+    UIView *src = gTappedRow.window ? gTappedRow : vc.view;
+    PresentCompactMenu(vc, nil, [UIMenu menuWithTitle:@"Go To Item" children:acts], src);
 }
 static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSString *)) {
     NSArray *labels = LabelsOf(steps);
@@ -1183,6 +1187,23 @@ static UIColor *StepColor(NSDictionary *s) {
     if ([type isEqualToString:@"screen"]) return Hex(0x6B7280);
     if ([type isEqualToString:@"stop"] || [type isEqualToString:@"finish"]) return Hex(0xE5484D);
     return Hex(0x1A73D9);
+}
+// Small picture for menus: the item's screenshot crop, the loop arrow, or its symbol in its colour.
+static UIImage *StepMenuImage(NSString *rid, NSDictionary *s) {
+    NSString *type = s[@"type"] ?: @"touch";
+    if ([type isEqualToString:@"loop"] || [type isEqualToString:@"loopEnd"])
+        return [LoopArrow([type isEqualToString:@"loop"], 30) imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    UIImage *crop = rid ? [RFStore cropFor:rid step:s size:30] : nil;
+    if (crop) {
+        UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+        f.opaque = NO;
+        crop = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30, 30) format:f] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 30, 30) cornerRadius:6] addClip];
+            [crop drawInRect:CGRectMake(0, 0, 30, 30)];
+        }];
+        return [crop imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    }
+    return [[UIImage systemImageNamed:StepSymbol(s)] imageWithTintColor:StepColor(s) renderingMode:UIImageRenderingModeAlwaysOriginal];
 }
 
 // Every jump: from step -> to step. kind 0 success / go to (orange), 1 fail (red), 2 loop back (orange, dashed)
@@ -1934,13 +1955,28 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src);
 // The small iOS popup menu, opened by a plain tap: a 1-pt button carries the menu and is told to show it.
 // Falls back to an action sheet if this iOS can't.
 static void PresentCompactMenu(UIViewController *vc, UIButton *anchor, UIMenu *m, UIView *src) {
+    if (!anchor) {   // one hidden 1-pt button per screen
+        static char key;
+        anchor = objc_getAssociatedObject(vc, &key);
+        if (!anchor) {
+            anchor = [UIButton buttonWithType:UIButtonTypeCustom];
+            anchor.frame = CGRectMake(0, 0, 1, 1);
+            anchor.alpha = 0.02;
+            anchor.menu = [UIMenu menuWithChildren:@[]];
+            objc_setAssociatedObject(vc, &key, anchor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        UIView *host = vc.view;
+        if ([host isKindOfClass:UIScrollView.class] && vc.navigationController) host = vc.navigationController.view;   // a table scrolls: keep the anchor still
+        if (anchor.superview != host) [host addSubview:anchor];
+    }
     SEL sel = NSSelectorFromString(@"_presentMenuAtLocation:");
     UIContextMenuInteraction *ci = nil;
     if ([anchor respondsToSelector:@selector(contextMenuInteraction)]) ci = anchor.contextMenuInteraction;
     if (!anchor || !ci || ![ci respondsToSelector:sel]) { PresentMenuSheet(vc, m, src); return; }
-    CGRect r = [src convertRect:src.bounds toView:vc.view];
+    UIView *host = anchor.superview ?: vc.view;
+    CGRect r = [src convertRect:src.bounds toView:host];
     anchor.frame = CGRectMake(CGRectGetMidX(r), CGRectGetMidY(r), 1, 1);
-    [vc.view bringSubviewToFront:anchor];
+    [host bringSubviewToFront:anchor];
     anchor.menu = m;
     @try { ((void (*)(id, SEL, CGPoint))objc_msgSend)(ci, sel, CGPointMake(0.5, 0.5)); }
     @catch (id e) { PresentMenuSheet(vc, m, src); }
