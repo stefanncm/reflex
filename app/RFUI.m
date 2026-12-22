@@ -1762,9 +1762,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     UIAction *dup = [UIAction actionWithTitle:@"Duplicate" image:[UIImage systemImageNamed:@"plus.square.on.square"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ [ws insertStep:[ws copyOf:ws.steps[i]] at:i + 1 joinAfter:i]; ws.selected = i + 1; }];
     }];
-    NSMutableArray *mid = [@[edit, dup] mutableCopy];
-    if ([type isEqualToString:@"if"] || ([type isEqualToString:@"touch"] && [s[@"cond"][@"on"] boolValue]))
-        [mid addObject:[UIAction actionWithTitle:@"Adjust Timeout…" image:[UIImage systemImageNamed:@"hourglass"] identifier:nil handler:^(UIAction *a) { [ws adjust:@"timeout" at:i]; }]];
+    NSArray *mid = @[edit, dup];
     UIAction *skip = [UIAction actionWithTitle:off ? @"Unskip" : @"Toggle Skip" image:[UIImage systemImageNamed:off ? @"checkmark.circle" : @"nosign"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ ws.steps[i][@"off"] = @(!off); }];
     }];
