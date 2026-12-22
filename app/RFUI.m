@@ -645,7 +645,8 @@ static UIImage *StepMenuImage(NSString *rid, NSDictionary *s);
 // Destination picker: the iOS popup menu, every item with its picture on the left.
 static void PickStep(UIViewController *vc, NSArray *steps, NSInteger current, void (^picked)(NSString *sid)) {
     if (!steps.count) return;
-    NSString *rid = [vc respondsToSelector:@selector(record)] ? [(id)vc record][@"id"] : nil;
+    NSString *rid = nil;
+    @try { id rec = [vc valueForKey:@"record"]; if ([rec isKindOfClass:NSDictionary.class]) rid = rec[@"id"]; } @catch (id e) {}
     NSMutableArray *acts = [NSMutableArray array];
     for (NSUInteger i = 0; i < steps.count && i < 200; i++) {
         if ((NSInteger)i == current) continue;
