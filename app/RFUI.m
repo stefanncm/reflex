@@ -831,6 +831,7 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
         NSData *d = [NSJSONSerialization dataWithJSONObject:ws.step options:0 error:nil];
         NSMutableDictionary *copy = [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil];
         if ([copy[@"name"] length]) copy[@"name"] = [copy[@"name"] stringByAppendingString:@" copy"];
+        copy[@"id"] = RFNewStepID();
         [ws.steps insertObject:copy atIndex:ws.index + 1];
         [ws save];
         [ws.navigationController popViewControllerAnimated:YES];
