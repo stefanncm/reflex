@@ -178,10 +178,11 @@
     if ([type isEqualToString:@"loop"]) {
         NSInteger c = [step[@"count"] integerValue];
         NSString *w = step[@"while"] ?: @"none";
-        if ([w isEqualToString:@"found"]) return @"Loop While Shown";
-        if ([w isEqualToString:@"missing"]) return @"Loop Until Shown";
-        return c > 0 ? [NSString stringWithFormat:@"Loop ×%ld", (long)c] : @"Loop";
+        if ([w isEqualToString:@"found"]) return @"Loop Begin (while shown)";
+        if ([w isEqualToString:@"missing"]) return @"Loop Begin (until shown)";
+        return c > 0 ? [NSString stringWithFormat:@"Loop Begin ×%ld", (long)c] : @"Loop Begin ×∞";
     }
+    if ([type isEqualToString:@"loopEnd"]) return @"Loop End";
     NSArray *pts = step[@"points"];
     if (!pts.count) return @"Touch";
     double x0 = [pts[0][1] doubleValue], y0 = [pts[0][2] doubleValue], dist = 0;

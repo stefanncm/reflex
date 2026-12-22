@@ -80,8 +80,9 @@ enum { RFFailGoto = 3, RFFailFinish = 4 };
     { "type": "screen" },         // a screenshot taken with the console's camera, to be turned into a step
     { "type": "stop" },           // aborts the replay
     { "type": "finish" },         // ends this run (the record's Repeat goes on)
-    { "type": "loop", "span": 3, "count": 5 (0 = no limit), "while": "none" | "found" | "missing",
-      "rect": [...], "shot": "...", "search": true, "threshold": 0.9 }   // repeats the next `span` steps
+    { "type": "loop", "count": 5 (0 = no limit), "while": "none" | "found" | "missing",
+      "rect": [...], "shot": "...", "search": true, "threshold": 0.9 },   // Loop Begin
+    { "type": "loopEnd" },        // Loop End: the steps between Begin and End repeat (nested pairs allowed)
     destinations ("found", "missing", go to, touch fail): { "do": "next" | "tap" | "goto" | "stop" | "finish", "target": step id }
     every step has an "id" (destinations point at it, so they survive reordering)
     any step: "off": true skips it
@@ -99,6 +100,14 @@ static inline NSMutableArray *RFStepsOf(NSDictionary *record) {
         id m = d ? [NSJSONSerialization JSONObjectWithData:d options:NSJSONReadingMutableContainers error:nil] : nil;
         if (![m isKindOfClass:NSMutableArray.class]) return [NSMutableArray array];
         for (NSMutableDictionary *s in m) if ([s isKindOfClass:NSMutableDictionary.class] && ![s[@"id"] length]) s[@"id"] = RFNewStepID();
+        // 1.5.0 loops held the next "span" steps: now a Loop End closes them
+        for (NSInteger i = (NSInteger)[m count] - 1; i >= 0; i--) {
+            NSMutableDictionary *s = m[i];
+            if (![s isKindOfClass:NSMutableDictionary.class] || ![s[@"type"] isEqualToString:@"loop"] || !s[@"span"]) continue;
+            NSInteger end = MIN((NSInteger)[m count], i + 1 + [s[@"span"] integerValue]);
+            [s removeObjectForKey:@"span"];
+            [m insertObject:[@{@"type": @"loopEnd", @"id": RFNewStepID(), @"delay": @0} mutableCopy] atIndex:end];
+        }
         return m;
     }
     NSArray *strokes = [record[@"strokes"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {

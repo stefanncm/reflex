@@ -469,6 +469,20 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
     double interval = [rec[@"interval"] doubleValue];
     Log(@"play '%@': %ld steps, repeat %ld, speed %.2f", rec[@"label"], (long)n, (long)repeat, _speed);
     NSMutableDictionary<NSString *, NSNumber *> *labels = [NSMutableDictionary dictionary], *ids = [NSMutableDictionary dictionary];
+    // pair every Loop Begin with its Loop End
+    NSInteger *endOf = calloc(MAX(1, n), sizeof(NSInteger)), *beginOf = calloc(MAX(1, n), sizeof(NSInteger));
+    {
+        NSMutableArray *open = [NSMutableArray array];
+        for (NSInteger i = 0; i < n; i++) {
+            endOf[i] = beginOf[i] = -1;
+            if ([steps[i][@"type"] isEqualToString:@"loop"]) [open addObject:@(i)];
+            else if ([steps[i][@"type"] isEqualToString:@"loopEnd"] && open.count) {
+                NSInteger b = [open.lastObject integerValue];
+                [open removeLastObject];
+                endOf[b] = i; beginOf[i] = b;
+            }
+        }
+    }
     for (NSInteger i = 0; i < n; i++) {
         if ([steps[i][@"type"] isEqualToString:@"label"] && [steps[i][@"name"] length]) labels[steps[i][@"name"]] = @(i);
         if ([steps[i][@"id"] length]) ids[steps[i][@"id"]] = @(i);
@@ -552,10 +566,10 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                     [self pumpUntil:last + SecToMach([st[@"seconds"] doubleValue] / _speed)];
                     last = mach_absolute_time();
                 } else if ([type isEqualToString:@"loop"]) {
-                    // Loop/Section: the next `span` steps, `count` times (0 = until stopped / while the image says so)
-                    NSInteger span = MAX(0, MIN([st[@"span"] integerValue], n - pc - 1));
+                    // Loop Begin: the steps up to its Loop End run `count` times (0 = no limit), or while/until an image is shown
                     for (NSInteger k = (NSInteger)loops.count - 1; k >= 0; k--) if ([loops[k][@"at"] integerValue] == pc) [loops removeObjectAtIndex:k];
-                    BOOL enter = span > 0;
+                    NSInteger end = endOf[pc];
+                    BOOL enter = end > pc;
                     NSString *cond = st[@"while"] ?: @"none";
                     if (enter && ![cond isEqualToString:@"none"] && shot) {
                         RFMatchOut m = CheckImage(st, shot);
@@ -564,34 +578,29 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                     }
                     if (enter) {
                         NSInteger count = [st[@"count"] integerValue];
-                        [loops addObject:[@{@"at": @(pc), @"start": @(pc + 1), @"end": @(pc + span), @"left": @(count <= 0 ? -1 : count - 1)} mutableCopy]];
-                    } else nextPc = pc + span + 1;
+                        [loops addObject:[@{@"at": @(pc), @"start": @(pc + 1), @"end": @(end), @"left": @(count <= 0 ? -1 : count - 1)} mutableCopy]];
+                    } else nextPc = end > pc ? end + 1 : pc + 1;
+                } else if ([type isEqualToString:@"loopEnd"]) {
+                    NSInteger b = beginOf[pc];
+                    NSMutableDictionary *L = nil;
+                    for (NSMutableDictionary *f in loops) if ([f[@"at"] integerValue] == b) L = f;
+                    if (L) {
+                        NSDictionary *ls = steps[b];
+                        NSInteger left = [L[@"left"] integerValue];
+                        BOOL again = left != 0;
+                        NSString *cond = ls[@"while"] ?: @"none";
+                        if (again && ![cond isEqualToString:@"none"] && ls[@"shot"]) {
+                            RFMatchOut m = CheckImage(ls, [dir stringByAppendingPathComponent:ls[@"shot"]]);
+                            again = [cond isEqualToString:@"found"] ? m.found : !m.found;
+                        }
+                        if (again) { if (left > 0) L[@"left"] = @(left - 1); nextPc = b + 1; }
+                        else [loops removeObject:L];
+                    }
                 }
                 // "label" and "screen" do nothing
             }
-            // the end of a loop's contents: go round again, or leave it
-            while (nextPc == pc + 1 && loops.count && [loops.lastObject[@"end"] integerValue] == pc) {
-                NSMutableDictionary *L = loops.lastObject;
-                NSDictionary *ls = steps[[L[@"at"] integerValue]];
-                NSInteger left = [L[@"left"] integerValue];
-                BOOL again = left != 0;
-                NSString *cond = ls[@"while"] ?: @"none";
-                if (again && ![cond isEqualToString:@"none"] && ls[@"shot"]) {
-                    RFMatchOut m = CheckImage(ls, [dir stringByAppendingPathComponent:ls[@"shot"]]);
-                    again = [cond isEqualToString:@"found"] ? m.found : !m.found;
-                }
-                if (again) {
-                    if (left > 0) L[@"left"] = @(left - 1);
-                    nextPc = [L[@"start"] integerValue];
-                    break;
-                }
-                [loops removeLastObject];
-            }
             // a jump out of a loop leaves it
-            while (loops.count && (nextPc < [loops.lastObject[@"start"] integerValue] || nextPc > [loops.lastObject[@"end"] integerValue])) {
-                if (nextPc == [loops.lastObject[@"end"] integerValue] + 1 && nextPc == pc + 1) break;   // already handled above
-                [loops removeLastObject];
-            }
+            while (loops.count && (nextPc < [loops.lastObject[@"start"] integerValue] || nextPc > [loops.lastObject[@"end"] integerValue])) [loops removeLastObject];
             pc = nextPc;
         }
         if (!self.stopRequested) [self pumpUntil:_qn ? _q[_qn - 1].t + SecToMach(0.02) : 0];   // let the last touches finish
@@ -600,6 +609,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
         if ((repeat <= 0 || run + 1 < repeat) && interval > 0 && ![self pumpUntil:mach_absolute_time() + SecToMach(interval / _speed)]) break;
     }
     [self liftAll];
+    free(endOf); free(beginOf);
     Log(@"play '%@' ended%@", rec[@"label"], self.stopRequested ? @" (stopped)" : @"");
     self.running = NO;
     dispatch_async(dispatch_get_main_queue(), ^{ ConsoleSetMode(0); });
