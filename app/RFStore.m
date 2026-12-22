@@ -218,4 +218,68 @@
     if (t) [cache setObject:t forKey:path];
     return t;
 }
++ (NSArray<NSDictionary *> *)shotsForApp:(NSString *)app current:(NSString *)rid {
+    NSMutableArray *mine = [NSMutableArray array], *others = [NSMutableArray array];
+    for (NSDictionary *r in [self allRecords]) {
+        if (![r[@"app"] isEqualToString:app] && ![r[@"id"] isEqualToString:rid]) continue;
+        NSArray *steps = RFStepsOf(r);
+        for (NSString *f in [self shotsIn:r[@"id"]]) {
+            NSString *name = f;
+            for (NSDictionary *s in steps) if ([s[@"shot"] isEqualToString:f] && [s[@"name"] length]) { name = s[@"name"]; break; }
+            NSDictionary *e = @{@"rid": r[@"id"], @"file": f, @"title": [NSString stringWithFormat:@"%@ · %@", r[@"label"] ?: @"Record", name]};
+            [[r[@"id"] isEqualToString:rid] ? mine : others addObject:e];
+        }
+    }
+    [mine addObjectsFromArray:others];
+    return mine;
+}
+
++ (NSString *)importShot:(NSString *)file from:(NSString *)fromRid into:(NSString *)rid {
+    if ([fromRid isEqualToString:rid]) return file;
+    NSString *dir = [self dirFor:rid], *name = nil;
+    for (int n = 0; !name || [NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:name]]; n++)
+        name = [NSString stringWithFormat:@"shot_from_%d.jpg", n];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![NSFileManager.defaultManager copyItemAtPath:[[self dirFor:fromRid] stringByAppendingPathComponent:file]
+                                               toPath:[dir stringByAppendingPathComponent:name] error:nil]) return nil;
+    return name;
+}
+
++ (UIImage *)cropFor:(NSString *)rid step:(NSDictionary *)step size:(CGFloat)size {
+    static NSCache *cache;
+    if (!cache) cache = [NSCache new];
+    NSString *shot = step[@"shot"];
+    if (!shot) return nil;
+    NSString *type = step[@"type"] ?: @"touch";
+    NSArray *r = nil;
+    if ([type isEqualToString:@"if"]) r = step[@"rect"];
+    else if ([type isEqualToString:@"touch"]) {
+        if ([step[@"cond"][@"on"] boolValue]) r = step[@"cond"][@"rect"];
+        else {
+            NSArray *p0 = [step[@"points"] firstObject];
+            if (p0) { double w = 0.22, h = 0.1; r = @[@([p0[1] doubleValue] - w / 2), @([p0[2] doubleValue] - h / 2), @(w), @(h)]; }
+        }
+    }
+    NSString *key = [NSString stringWithFormat:@"%@/%@/%@/%.0f", rid, shot, [r componentsJoinedByString:@","], size];
+    UIImage *t = [cache objectForKey:key];
+    if (t) return t;
+    UIImage *full = [UIImage imageWithContentsOfFile:[[self dirFor:rid] stringByAppendingPathComponent:shot]];
+    if (!full.CGImage) return nil;
+    CGFloat W = CGImageGetWidth(full.CGImage), H = CGImageGetHeight(full.CGImage);
+    CGRect src = CGRectMake(0, 0, W, H);
+    if (r.count == 4) src = CGRectIntersection(src, CGRectMake([r[0] doubleValue] * W, [r[1] doubleValue] * H, [r[2] doubleValue] * W, [r[3] doubleValue] * H));
+    if (CGRectIsEmpty(src)) return nil;
+    CGImageRef part = CGImageCreateWithImageInRect(full.CGImage, src);
+    if (!part) return nil;
+    double ar = src.size.width / src.size.height;
+    CGSize out = ar > 1 ? CGSizeMake(size, size / ar) : CGSizeMake(size * ar, size);
+    t = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        [[UIColor colorWithWhite:0.1 alpha:1] setFill];
+        UIRectFill(CGRectMake(0, 0, size, size));
+        [[UIImage imageWithCGImage:part] drawInRect:CGRectMake((size - out.width) / 2, (size - out.height) / 2, out.width, out.height)];
+    }];
+    CGImageRelease(part);
+    if (t) [cache setObject:t forKey:key];
+    return t;
+}
 @end

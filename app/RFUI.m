@@ -299,6 +299,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 @property (nonatomic, copy) NSArray *points;     // [[t, x, y], ...] 0..1
 @property (nonatomic, copy) NSArray *rect;       // [x, y, w, h] 0..1
 @property (nonatomic) CGFloat zoom;
+@property (nonatomic) BOOL handles;   // corner and edge handles on the box (resizing)
 @end
 @implementation RFOverlay
 - (void)drawRect:(CGRect)r {
@@ -315,6 +316,20 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
         [p setLineDash:dash count:2 phase:0];
         [UIColor.systemYellowColor setStroke];
         [p stroke];
+        if (self.handles) {
+            CGFloat hs = 12 / MAX(1, self.zoom);
+            CGPoint pts[8] = {
+                {CGRectGetMinX(rr), CGRectGetMinY(rr)}, {CGRectGetMaxX(rr), CGRectGetMinY(rr)}, {CGRectGetMinX(rr), CGRectGetMaxY(rr)}, {CGRectGetMaxX(rr), CGRectGetMaxY(rr)},
+                {CGRectGetMidX(rr), CGRectGetMinY(rr)}, {CGRectGetMidX(rr), CGRectGetMaxY(rr)}, {CGRectGetMinX(rr), CGRectGetMidY(rr)}, {CGRectGetMaxX(rr), CGRectGetMidY(rr)}};
+            for (int i = 0; i < 8; i++) {
+                UIBezierPath *h = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(pts[i].x - hs / 2, pts[i].y - hs / 2, hs, hs) cornerRadius:hs / 4];
+                [UIColor.whiteColor setFill];
+                [h fill];
+                h.lineWidth = lw * 0.7;
+                [UIColor.systemYellowColor setStroke];
+                [h stroke];
+            }
+        }
     }
     if (self.points.count) {
         UIBezierPath *p = [UIBezierPath bezierPath];
@@ -356,6 +371,8 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 
 @implementation RFZoomEditor {
     CGPoint _boxStart;
+    int _grab;          // 0 draw new, 1 move, else bit flags: 2 left, 4 right, 8 top, 16 bottom
+    CGRect _rectStart;  // unit coordinates
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -387,6 +404,7 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     self.overlay.points = self.points;
     self.overlay.rect = self.rect;
     self.overlay.zoom = 1;
+    self.overlay.handles = self.boxMode;
     self.overlay.contentMode = UIViewContentModeRedraw;
     [self.canvas addSubview:self.overlay];
     UIPanGestureRecognizer *one = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)];
@@ -406,10 +424,15 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     [self updateHint];
 }
 - (void)updateHint {
-    self.hint.text = self.boxMode ? @"Drag with one finger to draw the box.\nPinch to zoom, two fingers to move." :
+    self.hint.text = self.boxMode ? @"Drag the box's edges or corners to resize it, inside to move it,\noutside to draw a new one. Pinch to zoom, two fingers to move." :
                                     @"Tap where the touch should go.\nPinch to zoom, two fingers to move.";
 }
-- (void)modeChanged:(UISegmentedControl *)s { self.boxMode = s.selectedSegmentIndex == 1; [self updateHint]; }
+- (void)modeChanged:(UISegmentedControl *)s {
+    self.boxMode = s.selectedSegmentIndex == 1;
+    self.overlay.handles = self.boxMode;
+    [self.overlay setNeedsDisplay];
+    [self updateHint];
+}
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     UIEdgeInsets safe = self.view.safeAreaInsets;
@@ -458,10 +481,42 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 - (void)drag:(UIPanGestureRecognizer *)g {
     CGPoint u = [self unitPoint:g];
     if (!self.boxMode) { [self placeTouchAt:u]; return; }
-    if (g.state == UIGestureRecognizerStateBegan) _boxStart = u;
-    double x = MIN(_boxStart.x, u.x), y = MIN(_boxStart.y, u.y), w = fabs(u.x - _boxStart.x), h = fabs(u.y - _boxStart.y);
-    if (w < 0.01 || h < 0.005) return;
-    self.rect = @[@(x), @(y), @(w), @(h)];
+    CGSize b = self.overlay.bounds.size;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _boxStart = u;
+        _grab = 0;
+        if (self.rect.count == 4) {
+            CGRect r = CGRectMake([self.rect[0] doubleValue], [self.rect[1] doubleValue], [self.rect[2] doubleValue], [self.rect[3] doubleValue]);
+            _rectStart = r;
+            // grab area: ~22 points on screen, whatever the zoom
+            CGFloat z = MAX(1, self.scroll.zoomScale), tx = 22 / (b.width * z), ty = 22 / (b.height * z);
+            BOOL inX = u.x > r.origin.x - tx && u.x < CGRectGetMaxX(r) + tx, inY = u.y > r.origin.y - ty && u.y < CGRectGetMaxY(r) + ty;
+            if (inX && inY) {
+                if (fabs(u.x - r.origin.x) < tx) _grab |= 2;
+                else if (fabs(u.x - CGRectGetMaxX(r)) < tx) _grab |= 4;
+                if (fabs(u.y - r.origin.y) < ty) _grab |= 8;
+                else if (fabs(u.y - CGRectGetMaxY(r)) < ty) _grab |= 16;
+                if (!_grab && CGRectContainsPoint(r, u)) _grab = 1;
+            }
+        }
+    }
+    CGRect r;
+    if (_grab == 0) {
+        r = CGRectMake(MIN(_boxStart.x, u.x), MIN(_boxStart.y, u.y), fabs(u.x - _boxStart.x), fabs(u.y - _boxStart.y));
+        if (r.size.width < 0.01 || r.size.height < 0.005) return;
+    } else if (_grab == 1) {
+        r = _rectStart;
+        r.origin.x = MIN(MAX(0, r.origin.x + u.x - _boxStart.x), 1 - r.size.width);
+        r.origin.y = MIN(MAX(0, r.origin.y + u.y - _boxStart.y), 1 - r.size.height);
+    } else {
+        CGFloat x0 = _rectStart.origin.x, y0 = _rectStart.origin.y, x1 = CGRectGetMaxX(_rectStart), y1 = CGRectGetMaxY(_rectStart);
+        if (_grab & 2) x0 = MIN(u.x, x1 - 0.01);
+        if (_grab & 4) x1 = MAX(u.x, x0 + 0.01);
+        if (_grab & 8) y0 = MIN(u.y, y1 - 0.005);
+        if (_grab & 16) y1 = MAX(u.y, y0 + 0.005);
+        r = CGRectMake(MAX(0, x0), MAX(0, y0), MIN(1, x1) - MAX(0, x0), MIN(1, y1) - MAX(0, y0));
+    }
+    self.rect = @[@(r.origin.x), @(r.origin.y), @(r.size.width), @(r.size.height)];
     self.overlay.rect = self.rect;
     [self.overlay setNeedsDisplay];
 }
@@ -666,22 +721,21 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
 }
 
 - (void)pickShot {
-    NSArray *shots = [RFStore shotsIn:self.record[@"id"]];
-    if (!shots.count) { Alert(self, @"No Screenshots", @"This record has no screen pictures. Take some with the console's 📷 (swipe its upper button past New Recording)."); return; }
+    NSArray *shots = [RFStore shotsForApp:self.record[@"app"] current:self.record[@"id"]];
+    if (!shots.count) { Alert(self, @"No Screenshots", @"There are no screen pictures for this app yet. Take some with the console's 📷 (flick its upper button past New Recording), or record with Save Screens While Recording on."); return; }
     __weak typeof(self) ws = self;
-    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Use Screenshot" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Use Screenshot" message:@"From this record and the app's other records." preferredStyle:UIAlertControllerStyleActionSheet];
     NSUInteger n = 0;
-    for (NSString *f in shots) {
-        // name it after the step that took it, when there is one
-        NSString *title = f;
-        for (NSDictionary *s in self.steps) if ([s[@"shot"] isEqualToString:f] && [s[@"name"] length]) { title = [NSString stringWithFormat:@"%@ (%@)", s[@"name"], f]; break; }
-        UIAlertAction *act = [UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
-            ws.step[@"shot"] = f; [ws save]; [ws rebuild];
+    for (NSDictionary *e in shots) {
+        UIAlertAction *act = [UIAlertAction actionWithTitle:e[@"title"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+            NSString *name = [RFStore importShot:e[@"file"] from:e[@"rid"] into:ws.record[@"id"]];
+            if (!name) { Alert(ws, @"Can't Use It", @"The screenshot couldn't be copied into this record."); return; }
+            ws.step[@"shot"] = name; [ws save]; [ws rebuild];
         }];
-        UIImage *t = [RFStore thumbFor:self.record[@"id"] shot:f];
+        UIImage *t = [RFStore thumbFor:e[@"rid"] shot:e[@"file"]];
         if (t) [act setValue:[t imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal] forKey:@"image"];
         [a addAction:act];
-        if (++n >= 40) break;
+        if (++n >= 60) break;
     }
     [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
     a.popoverPresentationController.sourceView = self.view;
@@ -714,12 +768,16 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
     } else if ([type isEqualToString:@"if"]) {
         [self buildIf:s];
     } else if ([type isEqualToString:@"goto"]) {
-        RFSection *g = [self section:@"Go To" footer:@"Jumps to the label. \"At Most\" limits how often (0 = always), so a loop ends by itself."];
+        RFSection *g = [self section:@"Go To" footer:@"Jumps back (or ahead) to the label. For a loop, put the steps to repeat between the label and this step and choose how many times they run in total."];
         [self add:ValueCell(@"Label", [s[@"label"] length] ? s[@"label"] : @"Choose…", YES) to:g tap:^{
             PickLabel(ws, ws.steps, ^(NSString *l) { ws.step[@"label"] = l; [ws save]; [ws rebuild]; });
         }];
-        [self add:StepperCell(@"At Most", [s[@"max"] doubleValue], 0, 9999, 1, ^NSString *(double v) { return v == 0 ? @"Always" : [NSString stringWithFormat:@"%.0f×", v]; }, ^(double v) {
-            ws.step[@"max"] = @((NSInteger)v); [ws save];
+        NSInteger mx = [s[@"max"] integerValue];
+        double times = mx == 0 ? 0 : mx < 0 ? 1 : mx + 1;
+        [self add:StepperCell(@"Repeat", times, 0, 9999, 1, ^NSString *(double v) { return v == 0 ? @"Forever" : [NSString stringWithFormat:@"%.0f×", v]; }, ^(double v) {
+            NSInteger t = (NSInteger)v;
+            ws.step[@"max"] = @(t == 0 ? 0 : t == 1 ? -1 : t - 1);   // jumps = times - 1; 0 = no limit; -1 = never
+            [ws save];
         }) to:g tap:nil];
     } else if ([type isEqualToString:@"wait"]) {
         RFSection *w = [self section:@"Wait" footer:nil];
@@ -884,7 +942,7 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
 
 @interface RFStepCard : UITableViewCell
 @property (nonatomic, strong) UIView *card, *iconBg;
-@property (nonatomic, strong) UIImageView *icon, *badge;
+@property (nonatomic, strong) UIImageView *icon, *badge, *thumb;
 @property (nonatomic, strong) UILabel *number, *title, *detail, *jump;
 @end
 @implementation RFStepCard
@@ -909,6 +967,12 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
         self.icon.tintColor = UIColor.whiteColor;
         self.icon.contentMode = UIViewContentModeCenter;
         [self.iconBg addSubview:self.icon];
+        self.thumb = [UIImageView new];
+        self.thumb.contentMode = UIViewContentModeScaleAspectFill;
+        self.thumb.layer.cornerRadius = 8;
+        self.thumb.layer.borderWidth = 2;
+        self.thumb.clipsToBounds = YES;
+        [self.card addSubview:self.thumb];
         self.badge = [UIImageView new];
         self.badge.contentMode = UIViewContentModeScaleAspectFit;
         [self.card addSubview:self.badge];
@@ -936,10 +1000,17 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
     self.card.frame = CGRectMake(24, 3, b.width - 28, b.height - 6);
     CGSize c = self.card.bounds.size;
     self.number.frame = CGRectMake(4, 0, 30, c.height);
-    self.iconBg.frame = CGRectMake(38, (c.height - 34) / 2, 34, 34);
+    BOOL thumb = self.thumb.image != nil;
+    self.thumb.hidden = !thumb;
+    self.thumb.frame = CGRectMake(36, (c.height - 44) / 2, 44, 44);
+    // with a picture, the type icon becomes a small badge on its corner
+    self.iconBg.frame = thumb ? CGRectMake(66, (c.height - 44) / 2 + 30, 18, 18) : CGRectMake(38, (c.height - 34) / 2, 34, 34);
+    self.iconBg.layer.cornerRadius = thumb ? 9 : self.iconBg.layer.cornerRadius;
     self.icon.frame = self.iconBg.bounds;
-    self.badge.frame = CGRectMake(60, (c.height - 34) / 2 - 4, 16, 16);
-    CGFloat x = 80;
+    self.badge.frame = CGRectMake(thumb ? 32 : 60, (c.height - 34) / 2 - 4, 16, 16);
+    [self.card bringSubviewToFront:self.iconBg];
+    [self.card bringSubviewToFront:self.badge];
+    CGFloat x = thumb ? 88 : 80;
     [self.jump sizeToFit];
     CGFloat jw = self.jump.text.length ? self.jump.bounds.size.width + 10 : 0;
     self.jump.frame = CGRectMake(c.width - jw - 6, 6, jw, 16);
@@ -1008,12 +1079,86 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
 }
 @end
 
+// The right column: what the selected step does, with its picture and quick buttons.
+@interface RFInfoPanel : UIScrollView
+@property (nonatomic, strong) RFPreview *preview;
+@property (nonatomic, strong) UILabel *title, *kind, *details, *empty;
+@property (nonatomic, strong) UIButton *edit, *toggle, *add, *del;
+@end
+@implementation RFInfoPanel
+- (UIButton *)button:(NSString *)t symbol:(NSString *)sym color:(UIColor *)c {
+    UIButtonConfiguration *cfg = [UIButtonConfiguration filledButtonConfiguration];
+    cfg.title = t;
+    cfg.image = [UIImage systemImageNamed:sym];
+    cfg.imagePadding = 6;
+    cfg.baseBackgroundColor = c;
+    cfg.baseForegroundColor = UIColor.whiteColor;
+    cfg.cornerStyle = UIButtonConfigurationCornerStyleMedium;
+    cfg.buttonSize = UIButtonConfigurationSizeSmall;
+    UIButton *b = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+    [self addSubview:b];
+    return b;
+}
+- (UILabel *)label:(CGFloat)size weight:(UIFontWeight)w alpha:(CGFloat)a {
+    UILabel *l = [UILabel new];
+    l.font = [UIFont systemFontOfSize:size weight:w];
+    l.textColor = [UIColor colorWithWhite:1 alpha:a];
+    l.numberOfLines = 0;
+    [self addSubview:l];
+    return l;
+}
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        self.backgroundColor = Hex(0x1F252C);
+        self.alwaysBounceVertical = YES;
+        self.preview = [[RFPreview alloc] initWithFrame:CGRectZero];
+        self.preview.backgroundColor = Hex(0x14181D);
+        [self addSubview:self.preview];
+        self.title = [self label:15 weight:UIFontWeightBold alpha:1];
+        self.kind = [self label:12 weight:UIFontWeightSemibold alpha:0.6];
+        self.details = [self label:12 weight:UIFontWeightRegular alpha:0.85];
+        self.empty = [self label:13 weight:UIFontWeightMedium alpha:0.6];
+        self.empty.text = @"Tap a step to see it here.\n\nTap it again to edit it.\n\nHold a step to add a preset after it (Tap, If image, Repeat, Label, Go to, Wait, Stop), or to move, copy, turn off or delete it.";
+        self.edit = [self button:@"Edit" symbol:@"pencil" color:Hex(0x1F7AE0)];
+        self.toggle = [self button:@"Turn Off" symbol:@"nosign" color:Hex(0x4B5563)];
+        self.add = [self button:@"Add After" symbol:@"plus" color:Hex(0xF5A623)];
+        self.add.showsMenuAsPrimaryAction = YES;
+        self.del = [self button:@"Delete" symbol:@"trash" color:Hex(0xB4373B)];
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width - 20, y = 10;
+    if (!self.empty.hidden) {
+        self.empty.frame = CGRectMake(10, y, w, [self.empty sizeThatFits:CGSizeMake(w, 1000)].height);
+        y = CGRectGetMaxY(self.empty.frame) + 14;
+        self.add.frame = CGRectMake(10, y, w, 34);
+        self.contentSize = CGSizeMake(self.bounds.size.width, CGRectGetMaxY(self.add.frame) + 20);
+        return;
+    }
+    if (!self.preview.hidden) {
+        self.preview.frame = CGRectMake(10, y, w, MIN(w * 1.9, 330));
+        y = CGRectGetMaxY(self.preview.frame) + 10;
+    }
+    for (UILabel *l in @[self.title, self.kind, self.details]) {
+        l.frame = CGRectMake(10, y, w, [l sizeThatFits:CGSizeMake(w, 1000)].height);
+        y = CGRectGetMaxY(l.frame) + 6;
+    }
+    y += 6;
+    for (UIButton *b in @[self.edit, self.toggle, self.add, self.del]) { b.frame = CGRectMake(10, y, w, 34); y += 40; }
+    self.contentSize = CGSizeMake(self.bounds.size.width, y + 10);
+}
+@end
+
 @interface RFScriptEditor : UIViewController <UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate, UITableViewDropDelegate>
 @property (nonatomic, strong) NSMutableDictionary *record;
 @property (nonatomic, strong) NSMutableArray *steps;
 @property (nonatomic, strong) NSMutableArray<NSData *> *undo;
 @property (nonatomic, strong) UITableView *list, *presets;
 @property (nonatomic, strong) RFJumpOverlay *overlay;
+@property (nonatomic, strong) RFInfoPanel *info;
 @property (nonatomic, strong) UILabel *countLabel;
 @property (nonatomic) NSInteger selected;   // -1: none (new blocks go at the end)
 @end
@@ -1044,7 +1189,7 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
     [self.view addSubview:self.countLabel];
     UILabel *pre = [UILabel new];
     pre.tag = 77;
-    pre.text = @"Presets";
+    pre.text = @"Step Info";
     pre.textColor = UIColor.whiteColor;
     pre.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     pre.backgroundColor = Hex(0x2C3E50);
@@ -1065,13 +1210,12 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
     self.overlay.userInteractionEnabled = NO;
     [self.list addSubview:self.overlay];
 
-    self.presets = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
-    self.presets.backgroundColor = Hex(0x1F252C);
-    self.presets.separatorColor = Hex(0x1B1F24);
-    self.presets.dataSource = self; self.presets.delegate = self;
-    self.presets.rowHeight = 58;
-    [self.presets registerClass:RFPresetCell.class forCellReuseIdentifier:@"preset"];
-    [self.view addSubview:self.presets];
+    self.info = [[RFInfoPanel alloc] initWithFrame:CGRectZero];
+    [self.info.preview addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(editSelected)]];
+    [self.info.edit addTarget:self action:@selector(editSelected) forControlEvents:UIControlEventTouchUpInside];
+    [self.info.toggle addTarget:self action:@selector(toggleSelected) forControlEvents:UIControlEventTouchUpInside];
+    [self.info.del addTarget:self action:@selector(deleteSelected) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:self.info];
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -1087,7 +1231,7 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
     self.countLabel.frame = CGRectMake(r.origin.x, r.origin.y, leftW, 40);
     [self.view viewWithTag:77].frame = CGRectMake(r.origin.x + leftW, r.origin.y, r.size.width - leftW, 40);
     self.list.frame = CGRectMake(r.origin.x, r.origin.y + 40, leftW, r.size.height - 40);
-    self.presets.frame = CGRectMake(r.origin.x + leftW, r.origin.y + 40, r.size.width - leftW, r.size.height - 40);
+    self.info.frame = CGRectMake(r.origin.x + leftW, r.origin.y + 40, r.size.width - leftW, r.size.height - 40);
     [self layoutOverlay];
 }
 - (void)layoutOverlay {
@@ -1103,6 +1247,100 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
     [self.list reloadData];
     [self.list layoutIfNeeded];
     [self layoutOverlay];
+    [self showInfo];
+}
+- (UIMenu *)presetMenuAfter:(NSInteger)i {
+    NSMutableArray *acts = [NSMutableArray array];
+    NSArray *list = [self presetList];
+    __weak typeof(self) ws = self;
+    for (NSUInteger p = 0; p < list.count; p++) {
+        UIImage *img = [[UIImage systemImageNamed:list[p][@"i"]] imageWithTintColor:Hex([list[p][@"c"] unsignedIntValue]) renderingMode:UIImageRenderingModeAlwaysOriginal];
+        UIAction *a = [UIAction actionWithTitle:list[p][@"t"] image:img identifier:nil handler:^(UIAction *x) { ws.selected = i; [ws applyPreset:p]; }];
+        a.subtitle = list[p][@"d"];
+        [acts addObject:a];
+    }
+    return [UIMenu menuWithTitle:i >= 0 ? [NSString stringWithFormat:@"Add after step %ld", (long)i + 1] : @"Add at the end" children:acts];
+}
+- (void)showInfo {
+    RFInfoPanel *p = self.info;
+    BOOL has = self.selected >= 0 && self.selected < (NSInteger)self.steps.count;
+    p.empty.hidden = has;
+    for (UIView *v in @[p.preview, p.title, p.kind, p.details, p.edit, p.toggle, p.del]) v.hidden = !has;
+    p.add.menu = [self presetMenuAfter:has ? self.selected : (NSInteger)self.steps.count - 1];
+    if (!has) { [p setNeedsLayout]; return; }
+    NSDictionary *s = self.steps[self.selected];
+    NSString *type = s[@"type"] ?: @"touch";
+    p.title.text = [NSString stringWithFormat:@"%ld. %@", (long)self.selected + 1, [s[@"name"] length] ? s[@"name"] : [RFStore kindOf:s]];
+    p.kind.text = [[RFStore kindOf:s] uppercaseString];
+    NSString *shot = s[@"shot"];
+    UIImage *img = shot ? [UIImage imageWithContentsOfFile:[[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:shot]] : nil;
+    BOOL pic = img && ([type isEqualToString:@"touch"] || [type isEqualToString:@"if"] || [type isEqualToString:@"screen"]);
+    p.preview.hidden = !pic;
+    if (pic) {
+        p.preview.screen = [self screen];
+        p.preview.imageView.image = img;
+        p.preview.overlay.points = [type isEqualToString:@"touch"] ? s[@"points"] : nil;
+        p.preview.overlay.rect = [type isEqualToString:@"if"] ? s[@"rect"] : ([s[@"cond"][@"on"] boolValue] ? s[@"cond"][@"rect"] : nil);
+        p.preview.hint.text = @"Tap to edit";
+        [p.preview setNeedsLayout];
+    }
+    // what it does, in words
+    NSMutableArray *lines = [NSMutableArray array];
+    if ([s[@"delay"] doubleValue] > 0) [lines addObject:[NSString stringWithFormat:@"Starts %@ after the previous step.", Secs([s[@"delay"] doubleValue])]];
+    NSString *(^branch)(NSDictionary *) = ^NSString *(NSDictionary *b) {
+        NSString *d = b[@"do"] ?: @"next";
+        if ([d isEqualToString:@"tap"]) return @"taps it";
+        if ([d isEqualToString:@"goto"]) return [NSString stringWithFormat:@"goes to \"%@\"", b[@"label"] ?: @"?"];
+        if ([d isEqualToString:@"stop"]) return @"stops";
+        return @"continues";
+    };
+    if ([type isEqualToString:@"touch"]) {
+        [lines addObject:[NSString stringWithFormat:@"%@ lasting %@.", [RFStore kindOf:s], Secs([RFStore durationOf:s])]];
+        NSDictionary *c = s[@"cond"];
+        if ([c[@"on"] boolValue]) {
+            [lines addObject:[NSString stringWithFormat:@"First waits up to %.0f s for the boxed image (%@, %.0f%% alike).", [c[@"timeout"] doubleValue],
+                              [c[@"search"] boolValue] ? @"anywhere" : @"same place", [c[@"threshold"] doubleValue] * 100]];
+            int f = [c[@"fail"] intValue];
+            [lines addObject:[NSString stringWithFormat:@"If it's not there: %@.", f == 0 ? @"stop" : f == 1 ? @"skip this touch" : f == 2 ? @"touch anyway" : [NSString stringWithFormat:@"go to \"%@\"", c[@"failLabel"] ?: @"?"]]];
+        }
+    } else if ([type isEqualToString:@"if"]) {
+        NSArray *r = s[@"rect"];
+        CGSize scr = [self screen];
+        if (r.count == 4) [lines addObject:[NSString stringWithFormat:@"Looks for the boxed image (%.0f×%.0f pt) %@, %.0f%% alike, for up to %.0f s.",
+                                            [r[2] doubleValue] * scr.width, [r[3] doubleValue] * scr.height, [s[@"search"] boolValue] ? @"anywhere" : @"at the same place",
+                                            ([s[@"threshold"] doubleValue] ?: 0.9) * 100, [s[@"timeout"] doubleValue]]];
+        [lines addObject:[NSString stringWithFormat:@"Found: %@.", branch(s[@"found"])]];
+        [lines addObject:[NSString stringWithFormat:@"Not found: %@.", branch(s[@"missing"])]];
+        if ([s[@"max"] integerValue] > 0) [lines addObject:[NSString stringWithFormat:@"Jumps at most %ld times.", (long)[s[@"max"] integerValue]]];
+    } else if ([type isEqualToString:@"goto"]) {
+        NSInteger mx = [s[@"max"] integerValue];
+        [lines addObject:[NSString stringWithFormat:@"Goes to \"%@\". %@", s[@"label"] ?: @"?",
+                          mx == 0 ? @"Repeats forever (until you stop it)." : mx < 0 ? @"Runs once (no jump)." : [NSString stringWithFormat:@"The steps from the label to here run %ld times in total.", (long)mx + 1]]];
+    } else if ([type isEqualToString:@"label"]) {
+        NSInteger incoming = 0;
+        for (NSValue *v in JumpsOf(self.steps)) { RFJump j; [v getValue:&j]; if (j.to == self.selected) incoming++; }
+        [lines addObject:[NSString stringWithFormat:@"A place to jump to. %ld step%@ jump here.", (long)incoming, incoming == 1 ? @"" : @"s"]];
+    } else if ([type isEqualToString:@"wait"]) [lines addObject:[NSString stringWithFormat:@"Waits %@.", Secs([s[@"seconds"] doubleValue])]];
+    else if ([type isEqualToString:@"screen"]) [lines addObject:@"A screenshot. Edit it to turn it into a tap or an image check."];
+    else if ([type isEqualToString:@"stop"]) [lines addObject:@"Ends the replay here."];
+    if ([s[@"off"] boolValue]) [lines addObject:@"Turned off: replay skips it."];
+    p.details.text = [lines componentsJoinedByString:@"\n"];
+    UIButtonConfiguration *tc = p.toggle.configuration;
+    tc.title = [s[@"off"] boolValue] ? @"Turn On" : @"Turn Off";
+    tc.image = [UIImage systemImageNamed:[s[@"off"] boolValue] ? @"checkmark.circle" : @"nosign"];
+    p.toggle.configuration = tc;
+    [p setNeedsLayout];
+}
+- (void)editSelected { if (self.selected >= 0 && self.selected < (NSInteger)self.steps.count) [self openStep:self.selected]; }
+- (void)toggleSelected {
+    NSInteger i = self.selected;
+    if (i < 0 || i >= (NSInteger)self.steps.count) return;
+    [self change:^{ self.steps[i][@"off"] = @(![self.steps[i][@"off"] boolValue]); }];
+}
+- (void)deleteSelected {
+    NSInteger i = self.selected;
+    if (i < 0 || i >= (NSInteger)self.steps.count) return;
+    [self change:^{ [self.steps removeObjectAtIndex:i]; self.selected = MIN(i, (NSInteger)self.steps.count - 1); }];
 }
 - (void)snapshot {
     NSData *d = [NSJSONSerialization dataWithJSONObject:self.steps options:0 error:nil];
@@ -1130,8 +1368,12 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
 }
 - (NSString *)lastShot {
     NSInteger from = self.selected >= 0 ? self.selected : (NSInteger)self.steps.count - 1;
-    for (NSInteger i = from; i >= 0; i--) if (self.steps[i][@"shot"]) return self.steps[i][@"shot"];
-    return [RFStore shotsIn:self.record[@"id"]].lastObject;
+    for (NSInteger i = MIN(from, (NSInteger)self.steps.count - 1); i >= 0; i--) if (self.steps[i][@"shot"]) return self.steps[i][@"shot"];
+    NSString *mine = [RFStore shotsIn:self.record[@"id"]].lastObject;
+    if (mine) return mine;
+    // none here yet: the newest screenshot of this app's other records
+    NSDictionary *e = [RFStore shotsForApp:self.record[@"app"] current:self.record[@"id"]].lastObject;
+    return e ? [RFStore importShot:e[@"file"] from:e[@"rid"] into:self.record[@"id"]] : nil;
 }
 - (NSMutableDictionary *)ifStep:(NSString *)found label:(NSString *)label {
     CGSize scr = [self screen];
@@ -1145,6 +1387,47 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
     return st;
 }
 
+// A loop around steps "from"…"to": a Label before them and, after them, a Go To (repeat N times)
+// or an image check that goes back while the image is still there.
+- (void)askLoop:(BOOL)whileImage {
+    NSInteger n = (NSInteger)self.steps.count;
+    NSInteger from = self.selected >= 0 ? self.selected + 1 : n;   // 1-based
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:whileImage ? @"Repeat While Image Shown" : @"Repeat Steps"
+        message:whileImage ? @"Which steps run again while the image is on screen? You'll set the image afterwards. \"At most\" 0 = until it's gone." :
+                             @"Which steps should repeat, and how many times in total? You can drag more steps into the loop later."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t) { t.placeholder = @"From step"; t.keyboardType = UIKeyboardTypeNumberPad; t.text = n ? [NSString stringWithFormat:@"%ld", (long)MIN(MAX(1, from), n)] : @""; }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t) { t.placeholder = @"To step"; t.keyboardType = UIKeyboardTypeNumberPad; t.text = n ? [NSString stringWithFormat:@"%ld", (long)MIN(MAX(1, from), n)] : @""; }];
+    [a addTextFieldWithConfigurationHandler:^(UITextField *t) { t.placeholder = whileImage ? @"At most (times)" : @"Times"; t.keyboardType = UIKeyboardTypeNumberPad; t.text = whileImage ? @"0" : @"5"; }];
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) ws = self;
+    [a addAction:[UIAlertAction actionWithTitle:@"Add Loop" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        NSInteger cnt = (NSInteger)ws.steps.count;
+        NSInteger f = a.textFields[0].text.integerValue, t = a.textFields[1].text.integerValue, times = a.textFields[2].text.integerValue;
+        NSString *l = [ws uniqueLabel:@"Loop"];
+        NSMutableDictionary *lab = [@{@"type": @"label", @"name": l, @"delay": @0} mutableCopy];
+        NSMutableDictionary *end;
+        if (whileImage) {
+            end = [ws ifStep:@"goto" label:l];
+            end[@"timeout"] = @1;
+            end[@"max"] = @(MAX(0, times));
+        } else {
+            times = MAX(1, times);
+            end = [@{@"type": @"goto", @"name": [NSString stringWithFormat:@"Repeat %ld×", (long)times], @"delay": @0, @"label": l,
+                     @"max": @(times == 1 ? -1 : times - 1)} mutableCopy];
+        }
+        if (cnt == 0 || f < 1 || t < 1) { [ws insert:@[lab, end] at:cnt]; return; }
+        f = MIN(f, cnt); t = MIN(MAX(t, f), cnt);
+        [ws change:^{
+            [ws.steps insertObject:end atIndex:t];          // after "to" (indexes before the label goes in)
+            [ws.steps insertObject:lab atIndex:f - 1];      // before "from"
+            ws.selected = t + 1;
+        }];
+        if (whileImage) [ws openStep:ws.selected];         // set the image right away
+    }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 #pragma mark presets
 - (NSArray<NSDictionary *> *)presetList {
     return @[
@@ -1152,8 +1435,8 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
         @{@"t": @"If image: tap it", @"d": @"Find it anywhere, 90%, wait 3 s", @"i": @"eye.fill", @"c": @0x6A4CFF},
         @{@"t": @"If image: go to…", @"d": @"Jump to a label when it's found", @"i": @"eye.fill", @"c": @0x6A4CFF},
         @{@"t": @"Wait 0.5 s", @"d": @"Pause", @"i": @"pause.fill", @"c": @0xF5A623},
-        @{@"t": @"Repeat ×5", @"d": @"Loop around the selected step", @"i": @"repeat", @"c": @0xF5A623},
-        @{@"t": @"Repeat while image shown", @"d": @"Loop back while it's on screen", @"i": @"repeat.circle.fill", @"c": @0xF5A623},
+        @{@"t": @"Repeat…", @"d": @"Run some steps a number of times", @"i": @"repeat", @"c": @0xF5A623},
+        @{@"t": @"Repeat while image shown…", @"d": @"Run some steps again while it's on screen", @"i": @"repeat.circle.fill", @"c": @0xF5A623},
         @{@"t": @"Label", @"d": @"A place to jump to", @"i": @"flag.fill", @"c": @0x2FB66A},
         @{@"t": @"Go to", @"d": @"Jump to a label", @"i": @"arrow.uturn.up", @"c": @0xF5A623},
         @{@"t": @"Stop", @"d": @"End the replay here", @"i": @"stop.fill", @"c": @0xE5484D},
@@ -1181,33 +1464,8 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
         case 1: [self insert:@[[self ifStep:@"tap" label:nil]] at:at]; break;
         case 2: [self insert:@[[self ifStep:@"goto" label:LabelsOf(self.steps).firstObject]] at:at]; break;
         case 3: [self insert:@[[@{@"type": @"wait", @"name": @"", @"delay": @0, @"seconds": @0.5} mutableCopy]] at:at]; break;
-        case 4: {   // label before the selected step, go to (5x) after it
-            NSString *l = [self uniqueLabel:@"Loop"];
-            NSMutableDictionary *lab = [@{@"type": @"label", @"name": l, @"delay": @0} mutableCopy];
-            NSMutableDictionary *go = [@{@"type": @"goto", @"name": @"", @"delay": @0, @"label": l, @"max": @4} mutableCopy];   // 1 run + 4 jumps = 5
-            if (self.selected >= 0) {
-                [self change:^{
-                    [self.steps insertObject:lab atIndex:self.selected];
-                    [self.steps insertObject:go atIndex:self.selected + 2];
-                    self.selected += 2;
-                }];
-            } else [self insert:@[lab, go] at:at];
-            break;
-        }
-        case 5: {
-            NSString *l = [self uniqueLabel:@"Loop"];
-            NSMutableDictionary *lab = [@{@"type": @"label", @"name": l, @"delay": @0} mutableCopy];
-            NSMutableDictionary *chk = [self ifStep:@"goto" label:l];
-            chk[@"timeout"] = @1;
-            if (self.selected >= 0) {
-                [self change:^{
-                    [self.steps insertObject:lab atIndex:self.selected];
-                    [self.steps insertObject:chk atIndex:self.selected + 2];
-                    self.selected += 2;
-                }];
-            } else [self insert:@[lab, chk] at:at];
-            break;
-        }
+        case 4: [self askLoop:NO]; break;
+        case 5: [self askLoop:YES]; break;
         case 6: [self insert:@[[@{@"type": @"label", @"name": [self uniqueLabel:@"Label"], @"delay": @0} mutableCopy]] at:at]; break;
         case 7: [self insert:@[[@{@"type": @"goto", @"name": @"", @"delay": @0, @"label": LabelsOf(self.steps).firstObject ?: @"", @"max": @0} mutableCopy]] at:at]; break;
         case 8: [self insert:@[[@{@"type": @"stop", @"name": @"", @"delay": @0} mutableCopy]] at:at]; break;
@@ -1235,8 +1493,8 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
         c.icon.image = [UIImage systemImageNamed:@"plus" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:22 weight:UIImageSymbolWeightBold]];
         c.icon.tintColor = Hex(0xF5A623);
         c.title.text = @"Add step";
-        c.detail.text = @"Or tap a preset →";
-        c.jump.text = @""; c.badge.image = nil;
+        c.detail.text = @"Or hold a step";
+        c.jump.text = @""; c.badge.image = nil; c.thumb.image = nil;
         c.card.layer.borderColor = UIColor.clearColor.CGColor;
         c.card.alpha = 1;
         return c;
@@ -1250,7 +1508,9 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
     c.iconBg.backgroundColor = StepColor(s);
     c.iconBg.layer.cornerRadius = [type isEqualToString:@"if"] || [type isEqualToString:@"wait"] ? 6 : 17;
     c.icon.tintColor = UIColor.whiteColor;
-    c.icon.image = [UIImage systemImageNamed:StepSymbol(s) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightBold]];
+    c.thumb.image = [RFStore cropFor:self.record[@"id"] step:s size:88];
+    c.thumb.layer.borderColor = StepColor(s).CGColor;
+    c.icon.image = [UIImage systemImageNamed:StepSymbol(s) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:c.thumb.image ? 9 : 15 weight:UIImageSymbolWeightBold]];
     c.title.text = [s[@"name"] length] ? s[@"name"] : [RFStore kindOf:s];
     c.detail.text = [self describe:s];
     // badges: waits for an image / has a screenshot
@@ -1263,7 +1523,8 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
         RFJump j; [v getValue:&j];
         if (j.from != ip.row) continue;
         NSInteger max = [s[@"max"] integerValue];
-        jump = [NSString stringWithFormat:@"%@ %ld%@", j.to < j.from ? @"↑" : @"↓", (long)j.to + 1, max ? [NSString stringWithFormat:@" ×%ld", (long)max + 1] : @""];
+        NSString *times = max == 0 ? @"" : max < 0 ? @" ×1" : [NSString stringWithFormat:@" ×%ld", (long)max + 1];
+        jump = [NSString stringWithFormat:@"%@ %ld%@", j.to < j.from ? @"↑" : @"↓", (long)j.to + 1, times];
         if (j.kind) jc = Hex(0xE5484D);
         break;
     }
@@ -1302,7 +1563,7 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
     if (t == self.presets) { [self applyPreset:ip.row]; return; }
-    if (ip.row == (NSInteger)self.steps.count) { [self addMenu]; return; }
+    if (ip.row == (NSInteger)self.steps.count) { self.selected = (NSInteger)self.steps.count - 1; [self addMenu]; return; }
     if (self.selected == ip.row) { [self openStep:ip.row]; return; }   // second tap edits
     self.selected = ip.row;
     [self reload];
@@ -1353,7 +1614,10 @@ static NSArray<NSValue *> *JumpsOf(NSArray *steps) {
             [ws change:^{ [ws.steps removeObjectAtIndex:i]; ws.selected = MIN(ws.selected, (NSInteger)ws.steps.count - 1); }];
         }];
         del.attributes = UIMenuElementAttributesDestructive;
-        return [UIMenu menuWithTitle:@"" children:@[edit, toggle, dup, up, down, del]];
+        UIMenu *addAfter = [ws presetMenuAfter:i];
+        UIMenu *presets = [UIMenu menuWithTitle:addAfter.title image:[UIImage systemImageNamed:@"plus.circle"] identifier:nil options:0 children:addAfter.children];
+        UIMenu *actions = [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[edit, toggle, dup, up, down, del]];
+        return [UIMenu menuWithTitle:@"" children:@[presets, actions]];
     }];
 }
 // reorder: Edit mode (list button) or drag and drop

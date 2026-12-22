@@ -29,4 +29,10 @@
 + (double)lengthOf:(NSDictionary *)record;      // seconds
 + (NSArray<NSString *> *)shotsIn:(NSString *)rid;  // screen pictures saved in a record
 + (UIImage *)thumbFor:(NSString *)rid shot:(NSString *)shot;
+// screenshots of every record of an app: {rid, file, title}, this record's first
++ (NSArray<NSDictionary *> *)shotsForApp:(NSString *)app current:(NSString *)rid;
+// copies a screenshot from another record into this one (returns its name here)
++ (NSString *)importShot:(NSString *)file from:(NSString *)fromRid into:(NSString *)rid;
+// the part of a step's screenshot in its box (or around its touch), for the step list
++ (UIImage *)cropFor:(NSString *)rid step:(NSDictionary *)step size:(CGFloat)size;
 @end

@@ -496,7 +496,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                 NSNumber *target = labels[label ?: @""];
                 if (!target) { Log(@"%@: no label '%@'", name, label); return pc + 1; }
                 NSInteger done = [jumps[@(pc)] integerValue];
-                if (maxTimes > 0 && done >= maxTimes) return pc + 1;
+                if (maxTimes < 0 || (maxTimes > 0 && done >= maxTimes)) return pc + 1;   // -1: never jumps
                 jumps[@(pc)] = @(done + 1);
                 return target.integerValue;
             };
