@@ -30,6 +30,7 @@ enum { RFFailStop = 0, RFFailSkip = 1, RFFailContinue = 2 };
 static inline NSDictionary *RFDefaultSettings(void) {
     return @{
         @"enabled": @YES,
+        @"consoleVisible": @YES,     // Control Center toggle / Show Console switch
         @"consoleMode": @(RFConsoleAlways),
         @"consoleScale": @1.0,
         @"consoleAlpha": @0.75,

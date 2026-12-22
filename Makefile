@@ -15,5 +15,5 @@ Reflex_FRAMEWORKS = UIKit Foundation CoreGraphics IOSurface
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-SUBPROJECTS += app
+SUBPROJECTS += app ccmodule
 include $(THEOS_MAKE_PATH)/aggregate.mk

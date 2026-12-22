@@ -792,16 +792,31 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
     [self openRecord:rid];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return MAX(1, (NSInteger)self.apps.count); }
-- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return self.apps.count ? (NSInteger)self.byApp[self.apps[s]].count : 0; }
-- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return self.apps.count ? [RFStore nameFor:self.apps[s]] : nil; }
+// Section 0: the Show Console switch; then one section per app.
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 1 + MAX(1, (NSInteger)self.apps.count); }
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
+    if (s == 0) return 1;
+    s--;
+    return self.apps.count ? (NSInteger)self.byApp[self.apps[s]].count : 0;
+}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return s > 0 && self.apps.count ? [RFStore nameFor:self.apps[s - 1]] : nil; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
+    if (s == 0) return @"The floating console over your apps. It's turned on each time you open Reflex. You can also add the Reflex toggle to Control Center (needs CCSupport).";
     if (self.apps.count) return nil;
     return @"No records yet.\n\nOpen any app and use the floating console: tap ● on its lower button to record your touches, tap it again to stop. "
             "Tap ▶ to replay. Tap the upper button to choose a record, double-tap it to switch pages, hold it to edit the record here. "
             "Drag the lower button to move the console.";
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.section == 0) {
+        return SwitchCell(@"Show Console", [[RFStore settings][@"consoleVisible"] boolValue], ^(BOOL on) {
+            NSMutableDictionary *st = [RFStore settings];
+            st[@"consoleVisible"] = @(on);
+            if (on) st[@"enabled"] = @YES;
+            [RFStore saveSettings:st];
+        });
+    }
+    ip = [NSIndexPath indexPathForRow:ip.row inSection:ip.section - 1];
     UITableViewCell *c = [t dequeueReusableCellWithIdentifier:@"rec"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"rec"];
     NSDictionary *r = self.byApp[self.apps[ip.section]][ip.row];
     UIListContentConfiguration *cfg = [UIListContentConfiguration subtitleCellConfiguration];
@@ -825,10 +840,12 @@ static UITableViewCell *ButtonCell(NSString *title, BOOL destructive) {
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
-    [self openRecord:self.byApp[self.apps[ip.section]][ip.row][@"id"]];
+    if (ip.section == 0) return;
+    [self openRecord:self.byApp[self.apps[ip.section - 1]][ip.row][@"id"]];
 }
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)t trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)ip {
-    if (!self.apps.count) return nil;
+    if (!self.apps.count || ip.section == 0) return nil;
+    ip = [NSIndexPath indexPathForRow:ip.row inSection:ip.section - 1];
     NSString *rid = self.byApp[self.apps[ip.section]][ip.row][@"id"];
     __weak typeof(self) ws = self;
     UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:@"Delete" handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {

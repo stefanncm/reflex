@@ -938,7 +938,7 @@ static void ConsoleRefresh(void) {
     BOOL restricted = [gSettings[@"restricted"] containsObject:gFrontApp] || [gFrontApp isEqualToString:RF_APP_ID];
     BOOL hasRecords = gConsole.items.count > 1;
     for (NSDictionary *r in gRecords) if ([r[@"app"] isEqualToString:gFrontApp] || [r[@"scope"] intValue] == 1) hasRecords = YES;
-    BOOL show = S(@"enabled") && !IsLocked() && !restricted && mode != RFConsoleHidden && (mode == RFConsoleAlways || hasRecords);
+    BOOL show = S(@"enabled") && S(@"consoleVisible") && !IsLocked() && !restricted && mode != RFConsoleHidden && (mode == RFConsoleAlways || hasRecords);
     gWindow.hidden = !(show || busy);
 }
 static void ConsoleSetMode(int mode) {

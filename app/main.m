@@ -2,6 +2,7 @@
 // Licensed under the GNU General Public License v3.0 or later. See LICENSE.
 #import <UIKit/UIKit.h>
 #import "RFUI.h"
+#import "RFStore.h"
 
 @interface RFAppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
@@ -10,6 +11,9 @@
 
 @implementation RFAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+    // opening Reflex turns the console on, so you can go straight to your app or game
+    NSMutableDictionary *st = [RFStore settings];
+    if (![st[@"consoleVisible"] boolValue] || ![st[@"enabled"] boolValue]) { st[@"consoleVisible"] = @YES; st[@"enabled"] = @YES; [RFStore saveSettings:st]; }
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.home = [RFRecordsController new];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:self.home];
