@@ -342,6 +342,7 @@ static void SendFrame(RFFinger *f, int n) {
 
 static void ConsoleRefresh(void);
 static void ConsoleSetMode(int mode);   // 0 idle, 1 recording, 2 playing
+static void ConsoleProgress(NSString *text);   // shown in the upper panel while a record plays
 static void ConsoleSelectRecord(NSString *rid);
 static CGRect ConsoleRectFixed(void);    // console in portrait screen points
 
@@ -365,6 +366,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
     RFFinger _active[10]; int _activeSid[10]; int _nActive;
     int _nextSid;
     double _speed;
+    NSString *_progress;
 }
 
 - (void)playRecord:(NSDictionary *)rec dir:(NSString *)dir {
@@ -454,7 +456,9 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
     RFMatchOut m = {NO, 0, 0, 0};
     while (!self.stopRequested) {
         m = CheckImage(c, shotPath);
-        if (m.found || MachToSec(mach_absolute_time() - began) >= timeout) break;
+        double waited = MachToSec(mach_absolute_time() - began);
+        if (m.found || waited >= timeout) break;
+        ConsoleProgress([NSString stringWithFormat:@"%@\nLooking for image… %.0f s", _progress ?: @"", waited]);
         [self pumpUntil:mach_absolute_time() + SecToMach(0.25)];
     }
     return m;
@@ -502,6 +506,20 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
             NSDictionary *st = steps[pc];
             NSString *type = st[@"type"] ?: @"touch";
             NSString *name = [st[@"name"] length] ? st[@"name"] : [NSString stringWithFormat:@"#%ld", (long)pc + 1];
+            if (![st[@"off"] boolValue] && ![type isEqualToString:@"label"]) {
+                NSMutableString *prog = [NSMutableString stringWithFormat:@"%ld/%ld", (long)pc + 1, (long)n];
+                NSDictionary *kinds = @{@"touch": @"Touch", @"if": @"Image Check", @"goto": @"Go To", @"wait": @"Wait", @"stop": @"Abort",
+                                        @"finish": @"Finish", @"loop": @"Start Loop", @"loopEnd": @"End Loop", @"screen": @"Screenshot"};
+                [prog appendFormat:@" · %@", [st[@"name"] length] ? st[@"name"] : (kinds[type] ?: type)];
+                if (repeat != 1) [prog appendFormat:@"\nRound %ld%@", (long)run + 1, repeat > 0 ? [NSString stringWithFormat:@"/%ld", (long)repeat] : @""];
+                NSDictionary *L = loops.lastObject;
+                if (L) {
+                    NSInteger cnt = [steps[[L[@"at"] integerValue]][@"count"] integerValue];
+                    [prog appendFormat:@"\nLoop %ld%@", (long)[L[@"round"] integerValue], cnt > 0 ? [NSString stringWithFormat:@"/%ld", (long)cnt] : @""];
+                }
+                _progress = prog;
+                ConsoleProgress(prog);
+            }
             NSInteger nextPc = pc + 1;
             if (![st[@"off"] boolValue]) {   // skipped steps (and their waits) are left out
                 uint64_t start = last + SecToMach([st[@"delay"] doubleValue] / _speed);
@@ -578,7 +596,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                     }
                     if (enter) {
                         NSInteger count = [st[@"count"] integerValue];
-                        [loops addObject:[@{@"at": @(pc), @"start": @(pc + 1), @"end": @(end), @"left": @(count <= 0 ? -1 : count - 1)} mutableCopy]];
+                        [loops addObject:[@{@"at": @(pc), @"start": @(pc + 1), @"end": @(end), @"left": @(count <= 0 ? -1 : count - 1), @"round": @1} mutableCopy]];
                     } else nextPc = end > pc ? end + 1 : pc + 1;
                 } else if ([type isEqualToString:@"loopEnd"]) {
                     NSInteger b = beginOf[pc];
@@ -593,7 +611,7 @@ typedef struct { uint64_t t; int sid; int kind; double x, y; } RFQEv;   // kind 
                             RFMatchOut m = CheckImage(ls, [dir stringByAppendingPathComponent:ls[@"shot"]]);
                             again = [cond isEqualToString:@"found"] ? m.found : !m.found;
                         }
-                        if (again) { if (left > 0) L[@"left"] = @(left - 1); nextPc = b + 1; }
+                        if (again) { if (left > 0) L[@"left"] = @(left - 1); L[@"round"] = @([L[@"round"] integerValue] + 1); nextPc = b + 1; }
                         else [loops removeObject:L];
                     }
                 }
@@ -690,7 +708,7 @@ static void RecordFinger(IOHIDEventRef f, uint64_t ts) {
                     NSNumber *n = s[@"n"];
                     [gShots addObject:n];
                     dispatch_async(gShotQueue, ^{
-                        NSData *jpg = UIImageJPEGRepresentation([UIImage imageWithCGImage:shot], 0.85);
+                        NSData *jpg = UIImageJPEGRepresentation([UIImage imageWithCGImage:shot], 0.95);
                         NSString *path = [RF_PENDING stringByAppendingPathComponent:[NSString stringWithFormat:@"shot_%@.jpg", n]];
                         if (!jpg.length || ![jpg writeToFile:path atomically:YES]) Log(@"couldn't save the screen of stroke %@", n);
                         CGImageRelease(shot);
@@ -836,6 +854,7 @@ static void StartHID(void) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *selected;   // app -> record id ("rec" = new recording)
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
 @property (nonatomic) NSInteger index;
+@property (nonatomic, copy) NSString *progressText;
 @end
 
 static RFConsoleWindow *gWindow;
@@ -877,7 +896,7 @@ static RFConsoleController *gConsole;
     [self.view addSubview:self.upper];
     [self.view addSubview:self.lower];
     self.label = [self labelWithSize:11 weight:UIFontWeightSemibold];
-    self.label.numberOfLines = 2;
+    self.label.numberOfLines = 4;
     self.pageLabel = [self labelWithSize:8 weight:UIFontWeightBold];
     self.pageLabel.textColor = [UIColor colorWithRed:0.45 green:0.8 blue:1 alpha:1];
     self.countLabel = [self labelWithSize:8 weight:UIFontWeightMedium];
@@ -917,10 +936,10 @@ static RFConsoleController *gConsole;
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGSize sz = self.view.bounds.size;
-    CGFloat gap = 4, upperH = round((sz.height - gap) * 0.45);
+    CGFloat gap = 4, upperH = round((sz.height - gap) * 0.58);
     self.upper.frame = CGRectMake(0, 0, sz.width, upperH);
     self.lower.frame = CGRectMake(0, upperH + gap, sz.width, sz.height - upperH - gap);
-    self.label.frame = CGRectInset(self.upper.bounds, 4, 9);
+    self.label.frame = CGRectInset(self.upper.bounds, 4, 11);
     self.pageLabel.frame = CGRectMake(5, 2, sz.width / 2, 10);
     self.pageLabel.textAlignment = NSTextAlignmentLeft;
     self.countLabel.frame = CGRectMake(sz.width / 2 - 5, 2, sz.width / 2, 10);
@@ -964,6 +983,7 @@ static RFConsoleController *gConsole;
         self.action.text = @"■";
         self.action.textColor = [UIColor colorWithRed:1 green:0.3 blue:0.3 alpha:1];
     } else if (self.mode == 2) {
+        self.label.text = self.progressText.length ? self.progressText : @"Playing…";
         self.action.text = @"■";
         self.action.textColor = UIColor.whiteColor;
     } else if ([it[@"id"] isEqualToString:@"shot"]) {
@@ -1032,7 +1052,7 @@ static RFConsoleController *gConsole;
         NSString *name = nil;
         for (int n = 0; !name || [NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:name]]; n++)
             name = [NSString stringWithFormat:@"screen_%d.jpg", n];
-        NSData *jpg = UIImageJPEGRepresentation([UIImage imageWithCGImage:img], 0.85);
+        NSData *jpg = UIImageJPEGRepresentation([UIImage imageWithCGImage:img], 0.95);
         CGImageRelease(img);
         if (![jpg writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]) { self.label.text = @"Not saved"; return; }
         [steps addObject:@{@"type": @"screen", @"name": [NSString stringWithFormat:@"Screen %lu", (unsigned long)steps.count + 1], @"delay": @1.0, @"shot": name}];
@@ -1112,8 +1132,15 @@ static void ConsoleRefresh(void) {
     BOOL show = S(@"enabled") && S(@"consoleVisible") && !IsLocked() && !restricted && mode != RFConsoleHidden && (mode == RFConsoleAlways || hasRecords);
     gWindow.hidden = !(show || busy);
 }
+static void ConsoleProgress(NSString *text) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gConsole.progressText = text;
+        if (gConsole.mode == 2) [gConsole render];
+    });
+}
 static void ConsoleSetMode(int mode) {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ ConsoleSetMode(mode); }); return; }
+    if (mode != 2) gConsole.progressText = nil;
     gConsole.mode = mode;
     [gConsole render];
     ConsoleRefresh();

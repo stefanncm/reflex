@@ -282,7 +282,12 @@
     if (!part) return nil;
     double ar = src.size.width / src.size.height;
     CGSize out = ar > 1 ? CGSizeMake(size, size / ar) : CGSizeMake(size * ar, size);
-    t = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size)] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+    // drawn at the screen's full resolution, with smooth scaling, so card pictures stay sharp
+    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat];
+    fmt.scale = MAX(UIScreen.mainScreen.scale, 2);
+    fmt.opaque = YES;
+    t = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(size, size) format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        CGContextSetInterpolationQuality(c.CGContext, kCGInterpolationHigh);
         [[UIColor colorWithWhite:0.1 alpha:1] setFill];
         UIRectFill(CGRectMake(0, 0, size, size));
         [[UIImage imageWithCGImage:part] drawInRect:CGRectMake((size - out.width) / 2, (size - out.height) / 2, out.width, out.height)];

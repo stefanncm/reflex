@@ -1,3 +1,4 @@
+#import <objc/message.h>
 // Reflex - Copyright (C) 2026 stefanncm
 // Licensed under the GNU General Public License v3.0 or later. See LICENSE.
 //
@@ -1124,6 +1125,54 @@ static NSString *StepSymbol(NSDictionary *s) {
     NSString *k = [RFStore kindOf:s];
     return [k isEqualToString:@"Swipe"] ? @"hand.draw.fill" : [k isEqualToString:@"Long Press"] ? @"hand.point.up.fill" : @"hand.tap.fill";
 }
+// FRep-style loop arrows, drawn as shapes at the screen's resolution.
+// Start Loop: goes up, over and down (↴). End Loop: comes up from below and turns back up.
+static UIImage *LoopArrow(BOOL begin, CGFloat side) {
+    static NSMutableDictionary *cache;
+    if (!cache) cache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%d/%.0f", begin, side];
+    if (cache[key]) return cache[key];
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+    f.opaque = NO;
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:f] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+        CGFloat u = side / 44.0, lw = 5 * u;
+        UIColor *col = Hex(0xF2A20C);
+        UIBezierPath *p = [UIBezierPath bezierPath];
+        CGPoint tip; CGFloat dir;   // arrowhead
+        if (begin) {
+            [p moveToPoint:CGPointMake(9 * u, 34 * u)];
+            [p addLineToPoint:CGPointMake(9 * u, 18 * u)];
+            [p addArcWithCenter:CGPointMake(19 * u, 18 * u) radius:10 * u startAngle:M_PI endAngle:0 clockwise:YES];
+            [p addLineToPoint:CGPointMake(29 * u, 27 * u)];
+            tip = CGPointMake(29 * u, 37 * u); dir = M_PI_2;   // pointing down
+        } else {
+            [p moveToPoint:CGPointMake(35 * u, 8 * u)];
+            [p addLineToPoint:CGPointMake(35 * u, 24 * u)];
+            [p addArcWithCenter:CGPointMake(25 * u, 24 * u) radius:10 * u startAngle:0 endAngle:M_PI clockwise:YES];
+            [p addLineToPoint:CGPointMake(15 * u, 17 * u)];
+            tip = CGPointMake(15 * u, 7 * u); dir = -M_PI_2;   // pointing up
+        }
+        p.lineWidth = lw;
+        p.lineCapStyle = kCGLineCapRound;
+        p.lineJoinStyle = kCGLineJoinRound;
+        [col setStroke];
+        [p stroke];
+        CGFloat hl = 11 * u, hw = 8 * u;
+        CGPoint back = CGPointMake(tip.x - cos(dir) * hl, tip.y - sin(dir) * hl);
+        UIBezierPath *h = [UIBezierPath bezierPath];
+        [h moveToPoint:tip];
+        [h addLineToPoint:CGPointMake(back.x + sin(dir) * hw, back.y - cos(dir) * hw)];
+        [h addLineToPoint:CGPointMake(back.x - sin(dir) * hw, back.y + cos(dir) * hw)];
+        [h closePath];
+        h.lineJoinStyle = kCGLineJoinRound;
+        h.lineWidth = 2 * u;
+        [col setFill];
+        [h fill];
+        [h stroke];
+    }];
+    cache[key] = img;
+    return img;
+}
 static UIColor *StepColor(NSDictionary *s) {
     NSString *type = s[@"type"] ?: @"touch";
     if ([type isEqualToString:@"if"]) return Hex(0x2A3BAE);
@@ -1199,6 +1248,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 @property (nonatomic, strong) UIImageView *icon, *thumb;
 @property (nonatomic, strong) UILabel *number, *title, *detail, *ok, *fail, *count;
 @property (nonatomic) NSInteger depth;
+@property (nonatomic) int loopIcon;   // 1 Start Loop, 2 End Loop
 @property (nonatomic, copy) void (^onStrip)(void);
 @end
 @implementation RFStepCard
@@ -1263,13 +1313,13 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize b = self.contentView.bounds.size;
-    CGFloat indent = 22 + self.depth * 16;
-    self.card.frame = CGRectMake(indent, 3, b.width - indent - 4, b.height - 6);
+    CGFloat indent = 22 + self.depth * 16;   // the arrows sit in the left margin; the right one matches it
+    self.card.frame = CGRectMake(indent, 3, b.width - indent - 22, b.height - 6);
     CGSize c = self.card.bounds.size;
     self.strip.frame = CGRectMake(3, 6, 4, c.height - 12);
     [self.card viewWithTag:9].frame = CGRectMake(0, 0, 34, c.height);
     self.number.frame = CGRectMake(6, 0, 30, c.height);
-    BOOL thumb = self.thumb.image != nil;
+    BOOL thumb = self.thumb.image != nil && !self.loopIcon;
     self.thumb.hidden = !thumb;
     CGRect iconArea = CGRectMake(40, (c.height - 44) / 2, 44, 44);
     self.thumb.frame = iconArea;
@@ -1283,6 +1333,13 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.fail.frame = CGRectMake(CGRectGetMaxX(iconArea) - fw + 4, CGRectGetMaxY(iconArea) - 10, fw, 13);
     CGFloat cw = self.count.text.length ? self.count.bounds.size.width + 8 : 0;
     self.count.frame = CGRectMake(c.width - cw - 6, 6, cw, 15);
+    if (self.loopIcon) {   // number under the arrow's tail: bottom right on Start Loop, bottom left on End Loop
+        UILabel *m = self.loopIcon == 1 ? self.fail : self.ok;
+        [m sizeToFit];
+        CGFloat w = m.bounds.size.width;
+        m.frame = self.loopIcon == 1 ? CGRectMake(CGRectGetMaxX(iconArea) - w + 2, CGRectGetMaxY(iconArea) - 14, w, 16)
+                                     : CGRectMake(iconArea.origin.x - 2, CGRectGetMaxY(iconArea) - 14, w, 16);
+    }
     for (UIView *v in @[self.iconBg, self.ok, self.fail]) [self.card bringSubviewToFront:v];
     CGFloat x = 92;
     self.title.frame = CGRectMake(x, 7, c.width - x - cw - 10, 17);
@@ -1735,6 +1792,8 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     c.ok.backgroundColor = c.fail.backgroundColor = c.count.backgroundColor = UIColor.clearColor;
     if (ip.row == (NSInteger)self.steps.count) {   // "+" at the end
         c.depth = 0;
+        c.loopIcon = 0;
+        c.icon.contentMode = UIViewContentModeCenter;
         c.number.text = @"";
         c.strip.backgroundColor = UIColor.clearColor;
         c.thumb.image = nil;
@@ -1757,12 +1816,16 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     if (off) [num addAttribute:NSStrikethroughStyleAttributeName value:@(NSUnderlineStyleThick) range:NSMakeRange(0, num.length)];
     c.number.attributedText = num;
     c.strip.backgroundColor = off ? Hex(0x6B7280) : (ip.row == self.selected ? Hex(0x4DA3FF) : StepColor(s));
-    c.thumb.image = [RFStore cropFor:self.record[@"id"] step:s size:88];
+    BOOL isLoop = [type isEqualToString:@"loop"] || [type isEqualToString:@"loopEnd"];
+    c.loopIcon = !isLoop ? 0 : [type isEqualToString:@"loop"] ? 1 : 2;
+    c.thumb.image = isLoop ? nil : [RFStore cropFor:self.record[@"id"] step:s size:44];
     c.thumb.layer.borderColor = StepColor(s).CGColor;
-    c.iconBg.backgroundColor = StepColor(s);
+    c.iconBg.backgroundColor = isLoop ? UIColor.clearColor : StepColor(s);
     c.icon.tintColor = UIColor.whiteColor;
-    c.icon.image = [UIImage systemImageNamed:StepSymbol(s) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:c.thumb.image ? 10 : 18 weight:UIImageSymbolWeightBold]];
-    c.title.text = [s[@"name"] length] ? s[@"name"] : [RFStore kindOf:s];
+    c.icon.contentMode = isLoop ? UIViewContentModeScaleToFill : UIViewContentModeCenter;
+    c.icon.image = isLoop ? LoopArrow(c.loopIcon == 1, 44)
+                          : [UIImage systemImageNamed:StepSymbol(s) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:c.thumb.image ? 11 : 20 weight:UIImageSymbolWeightBold]];
+    c.title.text = [s[@"name"] length] ? s[@"name"] : isLoop ? (c.loopIcon == 1 ? @"Start Loop" : @"End Loop") : [RFStore kindOf:s];
     c.detail.text = [self describe:s];
     // success / fail destinations on the icon's corners
     NSString *okM = @"", *failM = @"";
@@ -1779,21 +1842,19 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     c.ok.backgroundColor = okM.length ? Hex(0xF2A20C) : UIColor.clearColor;
     c.fail.backgroundColor = failM.length ? Hex(0xC0392B) : UIColor.clearColor;
     // loops: their count, top right
-    if ([type isEqualToString:@"loop"]) {
-        NSInteger cnt = [s[@"count"] integerValue];
-        NSString *w = s[@"while"] ?: @"none";
-        c.count.text = [w isEqualToString:@"none"] ? (cnt ? [NSString stringWithFormat:@"↺ %ld", (long)cnt] : @"↺ ∞") : ([w isEqualToString:@"found"] ? @"↺ while" : @"↺ until");
-        c.count.textColor = UIColor.blackColor;
-        c.count.backgroundColor = Hex(0xF2A20C);
-    } else if ([type isEqualToString:@"loopEnd"]) {
-        NSNumber *b = LoopPairs(self.steps)[@(ip.row)];
-        if (b) {
-            NSDictionary *ls = self.steps[b.integerValue];
-            NSInteger cnt = [ls[@"count"] integerValue];
-            c.count.text = cnt ? [NSString stringWithFormat:@"↑%ld ×%ld", (long)b.integerValue + 1, (long)cnt] : [NSString stringWithFormat:@"↑%ld", (long)b.integerValue + 1];
-            c.count.textColor = UIColor.blackColor; c.count.backgroundColor = Hex(0xF2A20C);
-        }
-    } else if ([type isEqualToString:@"goto"]) {
+    if (isLoop) {
+        NSNumber *partner = LoopPairs(self.steps)[@(ip.row)];
+        UILabel *m = c.loopIcon == 1 ? c.fail : c.ok;
+        (c.loopIcon == 1 ? c.ok : c.fail).text = @"";
+        m.text = partner ? [NSString stringWithFormat:@"%ld", (long)partner.integerValue + 1] : @"?";
+        m.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightHeavy];
+        m.textColor = Hex(0xF2A20C);
+        m.backgroundColor = UIColor.clearColor;
+    } else {
+        c.ok.font = c.fail.font = [UIFont systemFontOfSize:10 weight:UIFontWeightHeavy];
+    }
+    if (isLoop) {}
+    else if ([type isEqualToString:@"goto"]) {
         NSInteger mx = [s[@"max"] integerValue];
         if (mx) { c.count.text = mx < 0 ? @"×1" : [NSString stringWithFormat:@"×%ld", (long)mx + 1]; c.count.textColor = UIColor.blackColor; c.count.backgroundColor = Hex(0xF2A20C); }
     }
@@ -1821,11 +1882,17 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     else if ([type isEqualToString:@"loop"] || [type isEqualToString:@"loopEnd"]) {
         NSInteger i = (NSInteger)[self.steps indexOfObjectIdenticalTo:s];
         NSNumber *partner = LoopPairs(self.steps)[@(i)];
-        if (!partner) [parts addObject:[type isEqualToString:@"loop"] ? @"needs a Loop End below" : @"needs a Loop Begin above"];
-        else if ([type isEqualToString:@"loop"]) {
-            NSInteger e = partner.integerValue;
-            [parts addObject:e > i + 1 ? [NSString stringWithFormat:@"repeats items %ld–%ld", (long)i + 2, (long)e] : @"empty: drag items here"];
-        } else [parts addObject:[NSString stringWithFormat:@"back to item %ld", (long)partner.integerValue + 1]];
+        if (!partner) [parts addObject:[type isEqualToString:@"loop"] ? @"needs an End Loop below" : @"needs a Start Loop above"];
+        else {
+            NSInteger b = [type isEqualToString:@"loop"] ? i : partner.integerValue, e = [type isEqualToString:@"loop"] ? partner.integerValue : i;
+            NSDictionary *ls = self.steps[b];
+            NSInteger cnt = [ls[@"count"] integerValue];
+            NSString *w = ls[@"while"] ?: @"none";
+            NSString *how = [w isEqualToString:@"found"] ? @"Loop while image shown" : [w isEqualToString:@"missing"] ? @"Loop until image shown"
+                          : cnt ? [NSString stringWithFormat:@"Loop %ld time%@", (long)cnt, cnt == 1 ? @"" : @"s"] : @"Loop forever";
+            [parts addObject:[NSString stringWithFormat:@"From %ld. to %ld.\n%@", (long)b + 1, (long)e + 1, how]];
+            if (e == b + 1) [parts addObject:@"empty"];
+        }
     } else if ([type isEqualToString:@"screen"]) [parts addObject:@"edit to turn into an item"];
     if ([s[@"off"] boolValue]) [parts addObject:@"skipped"];
     return [parts componentsJoinedByString:@" · "];
@@ -1845,7 +1912,8 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     }
     self.selected = ip.row;   // also where "Insert" puts new items
     [self reload];
-    [self openStep:ip.row];
+    RFStepCard *cell = (RFStepCard *)[t cellForRowAtIndexPath:ip];
+    PresentMenuSheet(self, [self itemMenu:ip.row], cell.card ?: t);
 }
 - (void)openStep:(NSInteger)i {
     if (i < 0 || i >= (NSInteger)self.steps.count) return;
@@ -1856,11 +1924,44 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     [self snapshot];
     [self.navigationController pushViewController:sc animated:YES];
 }
-- (UIContextMenuConfiguration *)tableView:(UITableView *)t contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)ip point:(CGPoint)pt {
-    NSInteger i = ip.row;
-    if (i >= (NSInteger)self.steps.count) return nil;
-    __weak typeof(self) ws = self;
-    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray *s) { return [ws itemMenu:i]; }];
+// A menu shown as an action sheet, so a plain tap can open it (holding an item only moves it).
+static void RunMenuAction(UIAction *a) {
+    void (^h)(UIAction *) = nil;
+    @try { h = [a valueForKey:@"handler"]; } @catch (id e) {}
+    if (h) { h(a); return; }
+    SEL sel = NSSelectorFromString(@"performWithSender:target:");
+    if ([a respondsToSelector:sel]) ((void (*)(id, SEL, id, id))objc_msgSend)(a, sel, nil, nil);
+}
+static void FlattenMenu(UIMenu *m, NSMutableArray *out) {
+    for (UIMenuElement *e in m.children) {
+        if ([e isKindOfClass:UIMenu.class] && (((UIMenu *)e).options & UIMenuOptionsDisplayInline)) FlattenMenu((UIMenu *)e, out);
+        else [out addObject:e];
+    }
+}
+static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:m.title.length ? m.title : nil message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    NSMutableArray *els = [NSMutableArray array];
+    FlattenMenu(m, els);
+    for (UIMenuElement *e in els) {
+        NSString *title = e.title;
+        if ([e isKindOfClass:UIMenu.class]) {
+            UIMenu *sub = (UIMenu *)e;
+            [a addAction:[UIAlertAction actionWithTitle:[title stringByAppendingString:@" …"] style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+                dispatch_async(dispatch_get_main_queue(), ^{ PresentMenuSheet(vc, sub, src); });
+            }]];
+        } else if ([e isKindOfClass:UIAction.class]) {
+            UIAction *act = (UIAction *)e;
+            if (act.attributes & UIMenuElementAttributesDisabled) continue;
+            UIAlertActionStyle st = (act.attributes & UIMenuElementAttributesDestructive) ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault;
+            [a addAction:[UIAlertAction actionWithTitle:title style:st handler:^(UIAlertAction *x) {
+                dispatch_async(dispatch_get_main_queue(), ^{ RunMenuAction(act); });
+            }]];
+        }
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    a.popoverPresentationController.sourceView = src;
+    a.popoverPresentationController.sourceRect = src.bounds;
+    [vc presentViewController:a animated:YES completion:nil];
 }
 
 #pragma mark right column
