@@ -209,7 +209,12 @@
     UIImage *t = [cache objectForKey:path];
     if (t) return t;
     UIImage *full = [UIImage imageWithContentsOfFile:path];
-    t = [full preparingThumbnailOfSize:CGSizeMake(80, 80 * full.size.height / MAX(1, full.size.width))];
+    if (full) {
+        CGSize sz = CGSizeMake(80, round(80 * full.size.height / MAX(1, full.size.width)));
+        t = [[[UIGraphicsImageRenderer alloc] initWithSize:sz] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+            [full drawInRect:CGRectMake(0, 0, sz.width, sz.height)];
+        }];
+    }
     if (t) [cache setObject:t forKey:path];
     return t;
 }
