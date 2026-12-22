@@ -1,24 +1,4 @@
 Package: com.stefanncm.reflex
-Version: 1.6.0
-Architecture: iphoneos-arm64e
-Maintainer: stefanncm
-Installed-Size: 1352
-Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/com.stefanncm.reflex_1.6.0_iphoneos-arm64e.deb
-Size: 257252
-MD5sum: 4a8c0a0954be7be03e37f014963f1465
-SHA1: 906b35f4719f14fca3dc43c2150b7d66f55d4ac1
-SHA256: 6fe13d2ac643a2ef6b473d23c544901b88b03532277832c9f5faecf5a8c0627a
-Section: Utilities
-Homepage: https://github.com/stefanncm/reflex
-Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
-Author: stefanncm
-Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
-Icon: https://stefanncm.github.io/reflex/icon.png
-Name: Reflex
-Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
-
-Package: com.stefanncm.reflex
 Version: 1.6.1
 Architecture: iphoneos-arm64
 Maintainer: stefanncm
@@ -29,26 +9,6 @@ Size: 256366
 MD5sum: 81c82493c9ff9ce15d12ddc34ae8ddbb
 SHA1: 2ed430774a56b754771b65ce9fd6399037c75d20
 SHA256: 9c693024a3a9d06923fb4085ebba95591cda535912908d07b8eedf47d6f5bde6
-Section: Utilities
-Homepage: https://github.com/stefanncm/reflex
-Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
-Author: stefanncm
-Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
-Icon: https://stefanncm.github.io/reflex/icon.png
-Name: Reflex
-Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
-
-Package: com.stefanncm.reflex
-Version: 1.7.0
-Architecture: iphoneos-arm64
-Maintainer: stefanncm
-Installed-Size: 1368
-Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/com.stefanncm.reflex_1.7.0_iphoneos-arm64.deb
-Size: 262442
-MD5sum: ee9fbd1233a33510c3d35051b13a2125
-SHA1: 6f7914ca5a53f4c6b0dbf3f012752d22ed9f2771
-SHA256: e130c6a6c861ea1a01a51f414b4cccfcb0d687b66ad34ba9332b9d1403dcf963
 Section: Utilities
 Homepage: https://github.com/stefanncm/reflex
 Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
@@ -80,26 +40,6 @@ Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
 
 Package: com.stefanncm.reflex
 Version: 1.7.1
-Architecture: iphoneos-arm64e
-Maintainer: stefanncm
-Installed-Size: 1368
-Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/com.stefanncm.reflex_1.7.1_iphoneos-arm64e.deb
-Size: 261826
-MD5sum: 6221f87a8ef879ca27ffe4045e7de048
-SHA1: d797c2d7f26a964657ec01f2297ed307048e2d4e
-SHA256: 3682c82e0f32d05f3ae47c197e189081cf4a13d2164ef1f78d1f10e0595bf33e
-Section: Utilities
-Homepage: https://github.com/stefanncm/reflex
-Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
-Author: stefanncm
-Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
-Icon: https://stefanncm.github.io/reflex/icon.png
-Name: Reflex
-Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
-
-Package: com.stefanncm.reflex
-Version: 1.7.1
 Architecture: iphoneos-arm64
 Maintainer: stefanncm
 Installed-Size: 1368
@@ -119,16 +59,16 @@ Name: Reflex
 Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
 
 Package: com.stefanncm.reflex
-Version: 1.7.2
-Architecture: iphoneos-arm64
+Version: 1.7.1
+Architecture: iphoneos-arm64e
 Maintainer: stefanncm
 Installed-Size: 1368
 Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/com.stefanncm.reflex_1.7.2_iphoneos-arm64.deb
-Size: 262910
-MD5sum: 82072502142b1322dfdff227d6df25c0
-SHA1: cf09a1eb9ecf2c0076b25790761130ed8f8b2bba
-SHA256: 33539812253cf458c05d136b060815b7227eba68a7dd704c7ee826e02c3bf4eb
+Filename: debs/com.stefanncm.reflex_1.7.1_iphoneos-arm64e.deb
+Size: 261826
+MD5sum: 6221f87a8ef879ca27ffe4045e7de048
+SHA1: d797c2d7f26a964657ec01f2297ed307048e2d4e
+SHA256: 3682c82e0f32d05f3ae47c197e189081cf4a13d2164ef1f78d1f10e0595bf33e
 Section: Utilities
 Homepage: https://github.com/stefanncm/reflex
 Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
@@ -159,16 +99,16 @@ Name: Reflex
 Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
 
 Package: com.stefanncm.reflex
-Version: 1.7.3
-Architecture: iphoneos-arm64e
+Version: 1.7.2
+Architecture: iphoneos-arm64
 Maintainer: stefanncm
 Installed-Size: 1368
 Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Filename: debs/com.stefanncm.reflex_1.7.3_iphoneos-arm64e.deb
-Size: 267848
-MD5sum: eba71578fd59c7bbcdcd3083c6d20f63
-SHA1: d5ac695bc710dc3293eba0c7b0628182146eefce
-SHA256: 83a3813f4e4b857f38b4f4cb0ed26e5ffab7b8409103170a111b5a2724c2b3f1
+Filename: debs/com.stefanncm.reflex_1.7.2_iphoneos-arm64.deb
+Size: 262910
+MD5sum: 82072502142b1322dfdff227d6df25c0
+SHA1: cf09a1eb9ecf2c0076b25790761130ed8f8b2bba
+SHA256: 33539812253cf458c05d136b060815b7227eba68a7dd704c7ee826e02c3bf4eb
 Section: Utilities
 Homepage: https://github.com/stefanncm/reflex
 Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
@@ -189,6 +129,66 @@ Size: 268864
 MD5sum: d232fed21952e9a3a994677be9b2ef12
 SHA1: 70f39eabdd88f15cc9ea4b2374f5ce574c22c2d7
 SHA256: 7d655e4c8113d4a18af1f3be8156a5c51cd73ab85385bf0e33c38c6c0e30de15
+Section: Utilities
+Homepage: https://github.com/stefanncm/reflex
+Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
+Author: stefanncm
+Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
+Icon: https://stefanncm.github.io/reflex/icon.png
+Name: Reflex
+Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
+
+Package: com.stefanncm.reflex
+Version: 1.7.3
+Architecture: iphoneos-arm64e
+Maintainer: stefanncm
+Installed-Size: 1368
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/com.stefanncm.reflex_1.7.3_iphoneos-arm64e.deb
+Size: 267848
+MD5sum: eba71578fd59c7bbcdcd3083c6d20f63
+SHA1: d5ac695bc710dc3293eba0c7b0628182146eefce
+SHA256: 83a3813f4e4b857f38b4f4cb0ed26e5ffab7b8409103170a111b5a2724c2b3f1
+Section: Utilities
+Homepage: https://github.com/stefanncm/reflex
+Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
+Author: stefanncm
+Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
+Icon: https://stefanncm.github.io/reflex/icon.png
+Name: Reflex
+Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
+
+Package: com.stefanncm.reflex
+Version: 1.7.4
+Architecture: iphoneos-arm64
+Maintainer: stefanncm
+Installed-Size: 1368
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/com.stefanncm.reflex_1.7.4_iphoneos-arm64.deb
+Size: 269660
+MD5sum: 1c11c0d5d0f96e5d103c8b1a399191b6
+SHA1: 3adf957aab2f4ce643d871e9284108e579c1fd94
+SHA256: 41ab49bc9a5d311a6aa16cc3ad4c9ead4f58f4142df4921566a3c51b7ac50103
+Section: Utilities
+Homepage: https://github.com/stefanncm/reflex
+Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
+Author: stefanncm
+Depiction: https://stefanncm.github.io/reflex/depictions/reflex.html
+Icon: https://stefanncm.github.io/reflex/icon.png
+Name: Reflex
+Sileodepiction: https://stefanncm.github.io/reflex/depictions/reflex.json
+
+Package: com.stefanncm.reflex
+Version: 1.7.4
+Architecture: iphoneos-arm64e
+Maintainer: stefanncm
+Installed-Size: 1368
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Filename: debs/com.stefanncm.reflex_1.7.4_iphoneos-arm64e.deb
+Size: 269136
+MD5sum: a860abd40faa10268ac9ecdef7b44b86
+SHA1: 2e8737d0b66b689da8c7cbcb145b551f9db71850
+SHA256: b1a85c4e5f4af461f7deb5c0db6bdb38c0749d45e848b362ea87e8547c6936ab
 Section: Utilities
 Homepage: https://github.com/stefanncm/reflex
 Description: Record your touches and replay them with one tap, like FRep (Finger Replayer) on Android: floating console, repeat, speed, pages, per-app records, touch editor and image matching. For Dopamine rootless and RootHide, iOS 15-17.
