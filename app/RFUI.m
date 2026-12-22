@@ -1354,11 +1354,16 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.icon.frame = self.iconBg.bounds;
     // destination marks on the icon's bottom corners
     [self.ok sizeToFit]; [self.fail sizeToFit]; [self.count sizeToFit];
-    CGFloat ow = self.ok.text.length ? self.ok.bounds.size.width + 6 : 0, fw = self.fail.text.length ? self.fail.bounds.size.width + 6 : 0;
-    self.ok.frame = CGRectMake(iconArea.origin.x - 4, CGRectGetMaxY(iconArea) - 10, ow, 13);
-    self.fail.frame = CGRectMake(CGRectGetMaxX(iconArea) - fw + 4, CGRectGetMaxY(iconArea) - 10, fw, 13);
+    // destinations on the card's right side: success (green) above, fail (red) below
+    CGFloat ow = self.ok.text.length ? self.ok.bounds.size.width + 10 : 0, fw = self.fail.text.length ? self.fail.bounds.size.width + 10 : 0;
+    CGFloat mw = MAX(ow, fw), mh = 17, mid = c.height / 2;
+    BOOL both = ow > 0 && fw > 0;
+    self.ok.frame = CGRectMake(c.width - 8 - ow, both ? mid - mh - 2 : mid - mh / 2, ow, mh);
+    self.fail.frame = CGRectMake(c.width - 8 - fw, both ? mid + 2 : mid - mh / 2, fw, mh);
+    self.ok.layer.cornerRadius = self.fail.layer.cornerRadius = 6;
     CGFloat cw = self.count.text.length ? self.count.bounds.size.width + 8 : 0;
-    self.count.frame = CGRectMake(c.width - cw - 6, 6, cw, 15);
+    CGFloat right = mw > 0 && !self.loopIcon ? mw + 14 : 0;   // room the marks take (loop numbers sit on the arrow)
+    self.count.frame = CGRectMake(c.width - right - cw - 6, 6, cw, 15);
     if (self.loopIcon) {   // number under the arrow's tail: bottom right on Start Loop, bottom left on End Loop
         UILabel *m = self.loopIcon == 1 ? self.fail : self.ok;
         [m sizeToFit];
@@ -1368,8 +1373,8 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     }
     for (UIView *v in @[self.iconBg, self.ok, self.fail]) [self.card bringSubviewToFront:v];
     CGFloat x = 92;
-    self.title.frame = CGRectMake(x, 7, c.width - x - cw - 10, 17);
-    self.detail.frame = CGRectMake(x, 24, c.width - x - 6, c.height - 28);
+    self.title.frame = CGRectMake(x, 7, c.width - x - right - cw - 10, 17);
+    self.detail.frame = CGRectMake(x, 24, c.width - x - right - 6, c.height - 28);
 }
 @end
 
@@ -1860,8 +1865,8 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         okM = @"👁";
     } else if ([type isEqualToString:@"goto"]) okM = DestMark(self.steps, s, @"target", @"label", @"goto");
     c.ok.text = okM; c.fail.text = failM;
-    c.ok.textColor = UIColor.blackColor; c.fail.textColor = UIColor.whiteColor;
-    c.ok.backgroundColor = okM.length ? Hex(0xF2A20C) : UIColor.clearColor;
+    c.ok.textColor = UIColor.whiteColor; c.fail.textColor = UIColor.whiteColor;
+    c.ok.backgroundColor = okM.length ? Hex(0x2E9E48) : UIColor.clearColor;
     c.fail.backgroundColor = failM.length ? Hex(0xC0392B) : UIColor.clearColor;
     // loops: their count, top right
     if (isLoop) {
@@ -1873,7 +1878,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         m.textColor = Hex(0xF2A20C);
         m.backgroundColor = UIColor.clearColor;
     } else {
-        c.ok.font = c.fail.font = [UIFont systemFontOfSize:10 weight:UIFontWeightHeavy];
+        c.ok.font = c.fail.font = [UIFont systemFontOfSize:12 weight:UIFontWeightHeavy];
     }
     if (isLoop) {}
     else if ([type isEqualToString:@"goto"]) {
