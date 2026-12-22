@@ -822,6 +822,7 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
             if (!pts) return;
             NSMutableDictionary *st = ws.step;
             st[@"type"] = @"touch";
+            st[@"swipe"] = @YES;
             st[@"points"] = [pts mutableCopy];
             st[@"cond"] = [@{@"on": @NO, @"search": @NO, @"threshold": @0.9, @"timeout": @5, @"tapFound": @YES, @"fail": @(RFFailStop)} mutableCopy];
             st[@"cond"][@"rect"] = [ws boxAroundTouch:60];
@@ -991,6 +992,7 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
     void (^setLine)(double, double, double, double, double) = ^(double x0, double y0, double x1, double y1, double d) {
         ws.step[@"points"] = RFSwipePoints(MIN(1, MAX(0, x0 / scr.width)), MIN(1, MAX(0, y0 / scr.height)),
                                            MIN(1, MAX(0, x1 / scr.width)), MIN(1, MAX(0, y1 / scr.height)), d);
+        ws.step[@"swipe"] = @YES;   // stays a swipe however short it gets
         [ws save]; [ws rebuild];
     };
     if (swipe) {
@@ -1022,12 +1024,12 @@ static void PickLabel(UIViewController *vc, NSArray *steps, void (^picked)(NSStr
     }
     [self add:ButtonCell(@"Place Tap on Screenshot…", NO) to:pos tap:^{
         PresentZoom(ws, [ws shotImage], [ws screen], ws.step[@"points"], nil, NO, NO, ^(NSArray *p, NSArray *r) {
-            if (p) { ws.step[@"points"] = [p mutableCopy]; [ws save]; [ws rebuild]; }
+            if (p) { ws.step[@"points"] = [p mutableCopy]; [ws.step removeObjectForKey:@"swipe"]; [ws save]; [ws rebuild]; }
         });
     }];
     [self add:ButtonCell(@"Draw Swipe on Screenshot…", NO) to:pos tap:^{
         PresentSwipe(ws, [ws shotImage], [ws screen], ws.step[@"points"], swipe ? dur : 0.3, ^(NSArray *p) {
-            if (p) { ws.step[@"points"] = [p mutableCopy]; [ws save]; [ws rebuild]; }
+            if (p) { ws.step[@"points"] = [p mutableCopy]; ws.step[@"swipe"] = @YES; [ws save]; [ws rebuild]; }
         });
     }];
 }
@@ -1682,7 +1684,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         case 5: st = [@{@"type": @"wait", @"name": @"", @"delay": @0, @"seconds": @1.0} mutableCopy]; break;
         case 6: st = [@{@"type": @"goto", @"name": @"", @"delay": @0, @"max": @0} mutableCopy]; break;
         case 7: st = [@{@"type": @"finish", @"name": @"", @"delay": @0} mutableCopy]; break;
-        case 9: st = [@{@"type": @"touch", @"name": @"", @"delay": @1.0, @"points": RFSwipePoints(0.5, 0.7, 0.5, 0.3, 0.3)} mutableCopy]; break;
+        case 9: st = [@{@"type": @"touch", @"name": @"", @"delay": @1.0, @"points": RFSwipePoints(0.5, 0.7, 0.5, 0.3, 0.3), @"swipe": @YES} mutableCopy]; break;
         default: st = [@{@"type": @"stop", @"name": @"", @"delay": @0} mutableCopy]; break;
     }
     if (shot && (p <= 2 || p == 4 || p == 9)) st[@"shot"] = shot;

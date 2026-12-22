@@ -185,6 +185,7 @@
     if ([type isEqualToString:@"loopEnd"]) return @"Loop End";
     NSArray *pts = step[@"points"];
     if (!pts.count) return @"Touch";
+    if ([step[@"swipe"] boolValue] && pts.count >= 2) return @"Swipe";   // made as a swipe: keep it one, even a short one
     double x0 = [pts[0][1] doubleValue], y0 = [pts[0][2] doubleValue], dist = 0;
     for (NSArray *p in pts) dist = MAX(dist, hypot([p[1] doubleValue] - x0, ([p[2] doubleValue] - y0) * 2.1));
     double dur = [self durationOf:step];
