@@ -1143,8 +1143,21 @@ static RFConsoleController *gConsole;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self reload]; });
     });
 }
+// Hold: a strong haptic tap when it registers, then the record opens in Reflex once the finger is lifted
+// (and the gesture is reset), so it works every time.
 - (void)openEditor:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan || self.mode) return;
+    static BOOL armed;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        if (self.mode) return;
+        armed = YES;
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleHeavy] impactOccurredWithIntensity:1.0];
+        return;
+    }
+    if (g.state != UIGestureRecognizerStateEnded && g.state != UIGestureRecognizerStateCancelled) return;
+    if (!armed) return;
+    armed = NO;
+    g.enabled = NO; g.enabled = YES;
+    if (self.mode) return;
     NSDictionary *it = self.index < (NSInteger)self.items.count ? self.items[self.index] : nil;
     BOOL special = !it || [it[@"id"] isEqualToString:@"rec"] || [it[@"id"] isEqualToString:@"shot"] || [it[@"id"] isEqualToString:@"none"];
     NSString *url = special ? @"reflex://" : [@"reflex://record/" stringByAppendingString:it[@"id"]];
