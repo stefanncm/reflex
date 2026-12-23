@@ -1436,6 +1436,10 @@ static void PresentMask(UIViewController *vc, NSMutableDictionary *record, NSMut
 // The right column shows the selected item. Hold an item for its menu (insert, jump, select contents,
 // edit, duplicate, adjust wait / timeout, skip, delete). Undo keeps every change.
 static UIColor *Hex(uint32_t h) { return [UIColor colorWithRed:((h >> 16) & 255) / 255.0 green:((h >> 8) & 255) / 255.0 blue:(h & 255) / 255.0 alpha:1]; }
+// one colour for dark mode, another for light
+static UIColor *Dyn(uint32_t dark, uint32_t light) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *t) { return Hex(t.userInterfaceStyle == UIUserInterfaceStyleLight ? light : dark); }];
+}
 
 static NSString *StepSymbol(NSDictionary *s) {
     NSString *type = s[@"type"] ?: @"touch";
@@ -1609,7 +1613,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         self.backgroundColor = UIColor.clearColor;
         self.selectionStyle = UITableViewCellSelectionStyleNone;
         self.card = [UIView new];
-        self.card.backgroundColor = Hex(0x2B3038);
+        self.card.backgroundColor = Dyn(0x2B3038, 0xFFFFFF);
         self.card.layer.cornerRadius = 6;
         self.card.layer.borderWidth = 2;
         [self.contentView addSubview:self.card];
@@ -1622,7 +1626,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         [self.card addSubview:hit];
         self.number = [UILabel new];
         self.number.font = [UIFont monospacedDigitSystemFontOfSize:18 weight:UIFontWeightBold];
-        self.number.textColor = UIColor.whiteColor;
+        self.number.textColor = UIColor.labelColor;
         self.number.textAlignment = NSTextAlignmentRight;
         [self.card addSubview:self.number];
         self.thumb = [UIImageView new];
@@ -1639,11 +1643,11 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         [self.iconBg addSubview:self.icon];
         self.title = [UILabel new];
         self.title.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        self.title.textColor = UIColor.whiteColor;
+        self.title.textColor = UIColor.labelColor;
         [self.card addSubview:self.title];
         self.detail = [UILabel new];
         self.detail.font = [UIFont systemFontOfSize:11];
-        self.detail.textColor = [UIColor colorWithWhite:1 alpha:0.6];
+        self.detail.textColor = UIColor.secondaryLabelColor;
         self.detail.numberOfLines = 2;
         [self.card addSubview:self.detail];
         self.ok = [self mark];
@@ -1834,8 +1838,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
-    self.view.backgroundColor = Hex(0x1B1F24);
+    self.view.backgroundColor = Dyn(0x1B1F24, 0xF2F2F7);
     self.title = self.record[@"label"];
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.undo = [NSMutableArray array];
@@ -1845,14 +1848,14 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.navigationItem.rightBarButtonItems = @[more, undo];
 
     self.countLabel = [UILabel new];
-    self.countLabel.textColor = UIColor.whiteColor;
+    self.countLabel.textColor = UIColor.labelColor;
     self.countLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
-    self.countLabel.backgroundColor = Hex(0x39424E);
+    self.countLabel.backgroundColor = Dyn(0x39424E, 0xE5E5EA);
     self.countLabel.textAlignment = NSTextAlignmentCenter;
     [self.view addSubview:self.countLabel];
 
     self.list = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStylePlain];
-    self.list.backgroundColor = Hex(0x1B1F24);
+    self.list.backgroundColor = Dyn(0x1B1F24, 0xF2F2F7);
     self.list.separatorStyle = UITableViewCellSeparatorStyleNone;
     self.list.dataSource = self; self.list.delegate = self;
     self.list.dragDelegate = self; self.list.dropDelegate = self; self.list.dragInteractionEnabled = YES;
@@ -1889,6 +1892,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     [super viewWillAppear:animated];
     NSMutableDictionary *fresh = [RFStore recordWithID:self.record[@"id"]];
     if (fresh) { self.record = fresh; self.steps = RFStepsOf(fresh); }
+    self.overlay.hidden = ![[RFStore settings][@"jumpLines"] boolValue];   // Settings → Show Jump Lines
     [self reload];
 }
 - (void)viewDidLayoutSubviews {
@@ -2491,23 +2495,28 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
 
 // A record's screenshots: see which items were cut from each, delete by swiping or several at once.
 @interface RFShotsController : UITableViewController
-@property (nonatomic, strong) NSMutableDictionary *record;
+@property (nonatomic, strong) NSMutableDictionary *record;   // nil for an app's screenshot library
+@property (nonatomic, copy) NSString *rid;                    // the record's id, or the library's
 @property (nonatomic, copy) void (^changed)(void);
 @end
-@implementation RFShotsController { NSArray<NSString *> *_shots; }
+@implementation RFShotsController { NSArray<NSString *> *_shots; NSString *_name; }
+- (NSString *)libTitle { return _name ?: @"Screenshots"; }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Screenshots";
+    if (!self.rid) self.rid = self.record[@"id"];
+    if (!self.title) self.title = @"Screenshots";
+    _name = self.title;
     self.tableView.rowHeight = 76;
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     [self reload];
 }
 - (void)reload {
-    _shots = [RFStore shotsIn:self.record[@"id"]];
+    _shots = [RFStore shotsIn:self.rid];
     [self.tableView reloadData];
     [self updateBars];
 }
 - (NSString *)usageOf:(NSString *)f {
+    if (!self.record) return nil;
     NSArray *steps = self.record[@"steps"];
     NSMutableArray *nums = [NSMutableArray array];
     for (NSDictionary *u in [RFStore usesOf:f in:self.record]) {
@@ -2524,7 +2533,7 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
         self.navigationItem.rightBarButtonItem = _shots.count ? [[UIBarButtonItem alloc] initWithTitle:@"Select" style:UIBarButtonItemStylePlain target:self action:@selector(toggleSelect)] : nil;
         [self.navigationController setToolbarHidden:YES animated:YES];
         self.navigationItem.hidesBackButton = NO;
-        self.title = @"Screenshots";
+        self.title = self.record ? @"Screenshots" : self.libTitle;
         return;
     }
     NSUInteger n = self.tableView.indexPathsForSelectedRows.count;
@@ -2533,6 +2542,7 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:n == _shots.count && n ? @"Deselect All" : @"Select All" style:UIBarButtonItemStylePlain target:self action:@selector(selectAll)];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(toggleSelect)];
     UIBarButtonItem *unused = [[UIBarButtonItem alloc] initWithTitle:@"Select Unused" style:UIBarButtonItemStylePlain target:self action:@selector(selectUnused)];
+    if (!self.record) unused = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
     UIBarButtonItem *del = [[UIBarButtonItem alloc] initWithTitle:n ? [NSString stringWithFormat:@"Delete (%lu)", (unsigned long)n] : @"Delete" style:UIBarButtonItemStylePlain target:self action:@selector(deleteSelected)];
     del.tintColor = UIColor.systemRedColor;
     del.enabled = n > 0;
@@ -2562,7 +2572,8 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
     NSUInteger used = 0;
     for (NSString *f in files) if ([self usageOf:f]) used++;
     void (^go)(void) = ^{
-        [RFStore deleteShots:files fromRecord:self.record];
+        if (self.record) [RFStore deleteShots:files fromRecord:self.record];
+        else for (NSString *f in files) [NSFileManager.defaultManager removeItemAtPath:[[RFStore dirFor:self.rid] stringByAppendingPathComponent:f] error:nil];
         if (self.tableView.editing && files.count == self->_shots.count) [self.tableView setEditing:NO animated:NO];
         [self reload];
         if (self.changed) self.changed();
@@ -2583,10 +2594,11 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return (NSInteger)_shots.count; }
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
     if (!_shots.count) return nil;
-    double mb = [RFStore sizeOfShots:_shots in:self.record[@"id"]] / 1048576.0;
+    double mb = [RFStore sizeOfShots:_shots in:self.rid] / 1048576.0;
     return [NSString stringWithFormat:@"%lu screenshot%@ · %.1f MB", (unsigned long)_shots.count, _shots.count == 1 ? @"" : @"s", mb];
 }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
+    if (!self.record) return _shots.count ? @"Taken with the console's camera. Use them in any item of this app with \"Use Screenshot\": the item gets its own copy, so deleting them here never breaks a script." : @"No screenshots.";
     return _shots.count ? @"Items keep only their cut-out pieces, so deleting a screenshot never breaks the script." : @"No screenshots in this record.";
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -2596,7 +2608,12 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
     NSString *use = [self usageOf:f];
     c.detailTextLabel.text = use ?: @"Not used";
     c.detailTextLabel.textColor = use ? UIColor.systemGreenColor : UIColor.secondaryLabelColor;
-    UIImage *th = [RFStore thumbFor:self.record[@"id"] shot:f];
+    if (!self.record) {   // library: when it was taken
+        NSDate *d = [[NSFileManager.defaultManager attributesOfItemAtPath:[[RFStore dirFor:self.rid] stringByAppendingPathComponent:f] error:nil] fileModificationDate];
+        c.detailTextLabel.text = d ? [NSDateFormatter localizedStringFromDate:d dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle] : @"";
+        c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    }
+    UIImage *th = [RFStore thumbFor:self.rid shot:f];
     if (th) {
         CGFloat h = 64, w = round(h * th.size.width / MAX(1, th.size.height));
         c.imageView.image = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h)] imageWithActions:^(UIGraphicsImageRendererContext *x) {
@@ -2611,7 +2628,7 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
     if (t.editing) { [self updateBars]; return; }
     [t deselectRowAtIndexPath:ip animated:YES];
     RFShotViewer *v = [RFShotViewer new];
-    v.image = [UIImage imageWithContentsOfFile:[[RFStore dirFor:self.record[@"id"]] stringByAppendingPathComponent:_shots[ip.row]]];
+    v.image = [UIImage imageWithContentsOfFile:[[RFStore dirFor:self.rid] stringByAppendingPathComponent:_shots[ip.row]]];
     v.title = [NSString stringWithFormat:@"Screen %ld", (long)ip.row + 1];
     [self.navigationController pushViewController:v animated:YES];
 }
@@ -2626,6 +2643,38 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
     }];
     del.image = [UIImage systemImageNamed:@"trash"];
     return [UISwipeActionsConfiguration configurationWithActions:@[del]];
+}
+@end
+
+// The console's screenshots, by app.
+@interface RFLibraryController : UITableViewController
+@end
+@implementation RFLibraryController { NSArray *_apps; }
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"Screenshots"; }
+- (void)viewWillAppear:(BOOL)animated { [super viewWillAppear:animated]; _apps = [RFStore libraryApps]; [self.tableView reloadData]; }
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s { return (NSInteger)_apps.count; }
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
+    return _apps.count ? @"Pictures taken with the console's camera, by app. Use them in an item with \"Use Screenshot\"."
+                       : @"No screenshots yet. In any app, flick the console's upper button to the camera and tap the lower one.";
+}
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
+    NSDictionary *a = _apps[ip.row];
+    UITableViewCell *c = ValueCell(a[@"name"], [a[@"count"] stringValue], YES);
+    UIImage *icon = [RFStore iconFor:a[@"app"]];
+    if (icon) {
+        c.imageView.image = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(30, 30)] imageWithActions:^(UIGraphicsImageRendererContext *x) {
+            [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(0, 0, 30, 30) cornerRadius:7] addClip];
+            [icon drawInRect:CGRectMake(0, 0, 30, 30)];
+        }];
+    }
+    return c;
+}
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [t deselectRowAtIndexPath:ip animated:YES];
+    RFShotsController *c = [[RFShotsController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    c.rid = _apps[ip.row][@"rid"];
+    c.title = _apps[ip.row][@"name"];
+    [self.navigationController pushViewController:c animated:YES];
 }
 @end
 
@@ -2940,6 +2989,13 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
 @property (nonatomic, strong) NSMutableDictionary *settings;
 @end
 
+// Settings → Appearance, on every window of the app
+void RFApplyTheme(void) {
+    NSInteger t = [[RFStore settings][@"theme"] integerValue];
+    UIUserInterfaceStyle st = t == 1 ? UIUserInterfaceStyleDark : t == 2 ? UIUserInterfaceStyleLight : UIUserInterfaceStyleUnspecified;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) w.overrideUserInterfaceStyle = st;
+}
+
 @implementation RFSettingsController
 - (void)save { [RFStore saveSettings:self.settings]; }
 - (void)viewDidLoad {
@@ -2962,6 +3018,16 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
     [self add:SliderCell(@"Opacity", [st[@"consoleAlpha"] doubleValue], 0.2, 1, ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100]; }, ^(double v) {
         st[@"consoleAlpha"] = @(round(v * 20) / 20); [ws save];
     }) to:con tap:nil];
+
+    RFSection *btn = [self section:@"Console Buttons" footer:@"Hidden buttons are skipped when you flick through the console."];
+    [self add:SwitchCell(@"Show Record", [st[@"consoleShowRecord"] boolValue], ^(BOOL v) { st[@"consoleShowRecord"] = @(v); [ws save]; }) to:btn tap:nil];
+    [self add:SwitchCell(@"Show Screenshot", [st[@"consoleShowShot"] boolValue], ^(BOOL v) { st[@"consoleShowShot"] = @(v); [ws save]; }) to:btn tap:nil];
+
+    RFSection *ed = [self section:@"Script Editor" footer:@"The coloured lines on the left that link jumps and loops."];
+    [self add:SwitchCell(@"Show Jump Lines", [st[@"jumpLines"] boolValue], ^(BOOL v) { st[@"jumpLines"] = @(v); [ws save]; }) to:ed tap:nil];
+
+    RFSection *look = [self section:@"Appearance" footer:@"For the app and the floating console. System follows your phone's setting."];
+    [self add:SegmentCell(@[@"System", @"Dark", @"Light"], [st[@"theme"] integerValue], ^(NSInteger i) { st[@"theme"] = @(i); [ws save]; RFApplyTheme(); }) to:look tap:nil];
 
     BOOL gap = [st[@"recordMode"] integerValue] == RFRecordTillGap;
     RFSection *rec = [self section:@"Recording" footer:gap ?
@@ -3088,20 +3154,27 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
 // Section 0: the Show Console switch; then one section per app.
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 1 + MAX(1, (NSInteger)self.apps.count); }
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
-    if (s == 0) return 1;
+    if (s == 0) return 2;
     s--;
     return self.apps.count ? (NSInteger)self.byApp[self.apps[s]].count : 0;
 }
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s { return s > 0 && self.apps.count ? [RFStore nameFor:self.apps[s - 1]] : nil; }
 - (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
-    if (s == 0) return @"The floating console over your apps. It's turned on each time you open Reflex. You can also add the Reflex toggle in Settings → Control Center.";
+    if (s == 0) return @"The floating console over your apps. You can also add the Reflex toggle in Settings → Control Center. Screenshots holds the pictures taken with the console's camera.";
     if (self.apps.count) return nil;
     return @"No records yet.\n\nOpen any app and use the floating console: tap ● on its lower button to record your touches, tap it again to stop. "
-            "Tap ▶ to replay. Tap or flick the upper button to choose a record (past New Recording comes 📷 Screenshot), double-tap it to switch pages, "
+            "Tap ▶ to replay. Tap or flick the upper button to choose a record (past Record comes the camera, for screenshots), double-tap it to switch pages, "
             "hold it to edit the record here. Drag the lower button to move the console.\n\n"
             "Or tap + to build a script from steps: taps, image checks (\"if this is on screen, tap it or go to…\"), labels, go to, waits.";
 }
 - (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.section == 0 && ip.row == 1) {
+        NSUInteger n = 0;
+        for (NSDictionary *a in [RFStore libraryApps]) n += [a[@"count"] unsignedIntegerValue];
+        UITableViewCell *c = ValueCell(@"Screenshots", n ? [NSString stringWithFormat:@"%lu", (unsigned long)n] : @"None", YES);
+        c.imageView.image = [UIImage systemImageNamed:@"photo.stack"];
+        return c;
+    }
     if (ip.section == 0) {
         return SwitchCell(@"Show Console", [[RFStore settings][@"consoleVisible"] boolValue], ^(BOOL on) {
             NSMutableDictionary *st = [RFStore settings];
@@ -3135,6 +3208,7 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
 }
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 0 && ip.row == 1) { [self.navigationController pushViewController:[[RFLibraryController alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES]; return; }
     if (ip.section == 0) return;
     [self openRecord:self.byApp[self.apps[ip.section - 1]][ip.row][@"id"]];
 }

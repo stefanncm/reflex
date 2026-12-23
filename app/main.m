@@ -4,6 +4,16 @@
 #import "RFUI.h"
 #import "RFStore.h"
 
+// Back buttons show only the arrow.
+@interface RFNav : UINavigationController
+@end
+@implementation RFNav
+- (void)pushViewController:(UIViewController *)vc animated:(BOOL)animated {
+    self.topViewController.navigationItem.backButtonDisplayMode = UINavigationItemBackButtonDisplayModeMinimal;
+    [super pushViewController:vc animated:animated];
+}
+@end
+
 @interface RFAppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) RFRecordsController *home;
@@ -14,11 +24,12 @@
     // the console is shown only by the Show Console switch or the Control Center button
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.home = [RFRecordsController new];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:self.home];
+    UINavigationController *nav = [[RFNav alloc] initWithRootViewController:self.home];
     nav.navigationBar.prefersLargeTitles = YES;
     self.window.rootViewController = nav;
     self.window.tintColor = [UIColor colorWithRed:0.16 green:0.52 blue:1.0 alpha:1];
     [self.window makeKeyAndVisible];
+    RFApplyTheme();
     NSURL *url = options[UIApplicationLaunchOptionsURLKey];
     if (url) dispatch_async(dispatch_get_main_queue(), ^{ [self handle:url]; });
     return YES;

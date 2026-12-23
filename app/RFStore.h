@@ -49,4 +49,8 @@
 + (NSArray<NSDictionary *> *)usesOf:(NSString *)shot in:(NSDictionary *)record;   // steps (not screenshot placeholders) that use it
 + (void)deleteShots:(NSArray<NSString *> *)shots fromRecord:(NSMutableDictionary *)record;
 + (unsigned long long)sizeOfShots:(NSArray<NSString *> *)shots in:(NSString *)rid;
+// the console's screenshot library: one folder per app. Its "record id" is @"@lib/<bundle id>"
+// (dirFor:, shotsIn:, thumbFor:, importShot: all accept it)
++ (NSString *)libraryIDFor:(NSString *)app;
++ (NSArray<NSDictionary *> *)libraryApps;   // {app, name, rid, count}, apps with screenshots
 @end

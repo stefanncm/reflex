@@ -8,7 +8,40 @@
 
 @implementation RFStore
 
-+ (NSString *)dirFor:(NSString *)rid { return [RF_RECORDS stringByAppendingPathComponent:rid]; }
++ (NSString *)dirFor:(NSString *)rid {
+    if ([rid hasPrefix:@"@lib/"]) return [RF_SCREENS stringByAppendingPathComponent:[rid substringFromIndex:5]];
+    return [RF_RECORDS stringByAppendingPathComponent:rid];
+}
++ (NSString *)libraryIDFor:(NSString *)app { return [@"@lib/" stringByAppendingString:app ?: @"unknown"]; }
++ (NSArray<NSDictionary *> *)libraryApps {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *app in [NSFileManager.defaultManager contentsOfDirectoryAtPath:RF_SCREENS error:nil]) {
+        NSString *rid = [self libraryIDFor:app];
+        NSUInteger n = [self shotsIn:rid].count;
+        if (!n) continue;
+        NSString *name = [NSDictionary dictionaryWithContentsOfFile:[[self dirFor:rid] stringByAppendingPathComponent:@"app.plist"]][@"name"];
+        [out addObject:@{@"app": app, @"rid": rid, @"count": @(n), @"name": name.length ? name : [self nameFor:app]}];
+    }
+    [out sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [a[@"name"] localizedCaseInsensitiveCompare:b[@"name"]]; }];
+    return out;
+}
+// old "Screens …" scripts (made by the console's camera before 1.9.0): their pictures move to the app's library
++ (BOOL)moveScreensRecord:(NSMutableDictionary *)r {
+    if (![r[@"label"] hasPrefix:@"Screens "]) return NO;
+    NSArray *steps = RFStepsOf(r);
+    for (NSDictionary *s in steps) if (![s[@"type"] isEqualToString:@"screen"]) return NO;
+    NSString *from = [self dirFor:r[@"id"]], *to = [self dirFor:[self libraryIDFor:r[@"app"]]];
+    [NSFileManager.defaultManager createDirectoryAtPath:to withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSDictionary *s in steps) {
+        NSString *f = s[@"shot"];
+        if (!f.length) continue;
+        NSString *name = [NSString stringWithFormat:@"%@_%@", [r[@"id"] substringToIndex:MIN(6, [r[@"id"] length])], f];
+        [NSFileManager.defaultManager moveItemAtPath:[from stringByAppendingPathComponent:f] toPath:[to stringByAppendingPathComponent:name] error:nil];
+    }
+    if ([r[@"appName"] length]) [@{@"name": r[@"appName"]} writeToFile:[to stringByAppendingPathComponent:@"app.plist"] atomically:YES];
+    [NSFileManager.defaultManager removeItemAtPath:from error:nil];
+    return YES;
+}
 
 + (NSMutableDictionary *)readRecordAt:(NSString *)dir {
     NSData *d = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"record.json"]];
@@ -23,6 +56,7 @@
         NSMutableDictionary *r = [self readRecordAt:[self dirFor:rid]];
         if (!r) continue;
         r[@"id"] = rid;
+        if ([self moveScreensRecord:r]) continue;
         [self migrate:r];
         [out addObject:r];
     }
@@ -240,7 +274,11 @@
     return t;
 }
 + (NSArray<NSDictionary *> *)shotsForApp:(NSString *)app current:(NSString *)rid {
-    NSMutableArray *mine = [NSMutableArray array], *others = [NSMutableArray array];
+    NSMutableArray *mine = [NSMutableArray array], *others = [NSMutableArray array], *lib = [NSMutableArray array];
+    NSString *lrid = [self libraryIDFor:app];
+    NSArray *libShots = [self shotsIn:lrid];
+    for (NSString *f in [libShots reverseObjectEnumerator])   // newest first
+        [lib addObject:@{@"rid": lrid, @"file": f, @"title": [NSString stringWithFormat:@"Library · Screen %lu", (unsigned long)[libShots indexOfObject:f] + 1]}];
     for (NSDictionary *r in [self allRecords]) {
         if (![r[@"app"] isEqualToString:app] && ![r[@"id"] isEqualToString:rid]) continue;
         NSArray *steps = RFStepsOf(r);
@@ -251,6 +289,7 @@
             [[r[@"id"] isEqualToString:rid] ? mine : others addObject:e];
         }
     }
+    [mine addObjectsFromArray:lib];
     [mine addObjectsFromArray:others];
     return mine;
 }

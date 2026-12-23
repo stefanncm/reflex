@@ -13,6 +13,7 @@
 #define RF_RECORDS    RF_DIR @"/Records"
 #define RF_SETTINGS   RF_DIR @"/settings.plist"
 #define RF_STATE      RF_DIR @"/state.plist"
+#define RF_SCREENS    RF_DIR @"/Screens"     // console screenshots, one folder per app (not scripts)
 #define RF_NOTIFY_RECORDS  "com.stefanncm.reflex/records.changed"
 #define RF_NOTIFY_SETTINGS "com.stefanncm.reflex/settings.changed"
 #define RF_HOME_ID    @"com.apple.springboard"
@@ -31,6 +32,10 @@ static inline NSDictionary *RFDefaultSettings(void) {
     return @{
         @"enabled": @YES,
         @"consoleVisible": @YES,     // Control Center toggle / Show Console switch
+        @"consoleShowRecord": @YES,  // the console's Record and Screenshot buttons
+        @"consoleShowShot": @YES,
+        @"jumpLines": @YES,          // the script editor's lines on the left
+        @"theme": @0,                // 0 system, 1 dark, 2 light (app and console)
         @"consoleMode": @(RFConsoleAlways),
         @"consoleScale": @1.0,
         @"consoleAlpha": @0.75,

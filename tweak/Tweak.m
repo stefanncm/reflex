@@ -911,6 +911,7 @@ static void StartHID(void) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *selected;   // app -> record id ("rec" = new recording)
 @property (nonatomic, copy) NSArray<NSDictionary *> *items;
 @property (nonatomic) NSInteger index;
+@property (nonatomic) NSUInteger nScripts;   // how many of the items are scripts (the rest are buttons)
 @property (nonatomic, copy) NSString *progressText;
 @end
 
@@ -1020,9 +1021,12 @@ static RFConsoleController *gConsole;
         BOOL mine = [r[@"app"] isEqualToString:gFrontApp] || [r[@"scope"] intValue] == 1;
         if (mine && [r[@"page"] integerValue] == self.page) [items addObject:r];
     }
-    [items addObject:@{@"id": @"rec", @"label": @"Record"}];
-    [items addObject:@{@"id": @"shot", @"label": @"Screen-\nshot"}];
+    self.nScripts = items.count;
+    if (S(@"consoleShowRecord")) [items addObject:@{@"id": @"rec", @"label": @"Record"}];
+    if (S(@"consoleShowShot")) [items addObject:@{@"id": @"shot", @"label": @"Screen-\nshot"}];
+    if (!items.count) [items addObject:@{@"id": @"none", @"label": @"No scripts"}];
     self.items = items;
+    [self applyTheme];
     NSString *sel = self.selected[gFrontApp];
     self.index = 0;
     for (NSInteger i = 0; i < (NSInteger)items.count; i++) if ([items[i][@"id"] isEqualToString:sel]) self.index = i;
@@ -1033,7 +1037,7 @@ static RFConsoleController *gConsole;
     BOOL rec = [it[@"id"] isEqualToString:@"rec"];
     self.label.text = it[@"label"] ?: @"";
     self.pageLabel.text = RFPageName(self.page).uppercaseString;
-    NSUInteger nRec = self.items.count >= 2 ? self.items.count - 2 : 0;
+    NSUInteger nRec = self.nScripts;
     self.countLabel.text = nRec && self.index < (NSInteger)nRec ? [NSString stringWithFormat:@"%ld/%lu", (long)self.index + 1, (unsigned long)nRec] : @"";
     if (self.mode == 1) {
         self.label.text = @"Recording…";
@@ -1042,23 +1046,49 @@ static RFConsoleController *gConsole;
     } else if (self.mode == 2) {
         self.label.text = self.progressText.length ? self.progressText : @"Playing…";
         self.action.text = @"■";
-        self.action.textColor = UIColor.whiteColor;
+        self.action.textColor = [self fg];
     } else if ([it[@"id"] isEqualToString:@"shot"]) {
         // white, minimal camera outline
         CGFloat pt = round(self.action.font.pointSize * 1.1);
         UIImage *cam = [[UIImage systemImageNamed:@"camera" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightLight]]
-                         imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+                         imageWithTintColor:[self fg] renderingMode:UIImageRenderingModeAlwaysOriginal];
         if (cam) {
             NSTextAttachment *att = [NSTextAttachment new];
             att.image = cam;
             att.bounds = CGRectMake(0, round((self.action.font.capHeight - cam.size.height) / 2), cam.size.width, cam.size.height);
             self.action.attributedText = [NSAttributedString attributedStringWithAttachment:att];
         } else self.action.text = @"Shot";
-        self.action.textColor = UIColor.whiteColor;
+        self.action.textColor = [self fg];
+    } else if ([it[@"id"] isEqualToString:@"none"]) {
+        self.action.text = @"–";
+        self.action.textColor = [self fg];
     } else {
         self.action.text = rec ? @"●" : @"▶";
-        self.action.textColor = rec ? [UIColor colorWithRed:1 green:0.3 blue:0.3 alpha:1] : UIColor.whiteColor;
+        self.action.textColor = rec ? [UIColor colorWithRed:1 green:0.3 blue:0.3 alpha:1] : [self fg];
     }
+}
+// Dark or light, from Settings → Appearance (System follows the phone)
+- (BOOL)isDark {
+    NSInteger t = (NSInteger)D(@"theme");
+    if (t == 1) return YES;
+    if (t == 2) return NO;
+    return self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleLight;
+}
+- (UIColor *)fg { return [self isDark] ? UIColor.whiteColor : [UIColor colorWithWhite:0.1 alpha:1]; }
+- (void)applyTheme {
+    BOOL dark = [self isDark];
+    for (UIView *v in @[self.upper ?: UIView.new, self.lower ?: UIView.new]) {
+        v.backgroundColor = dark ? [UIColor colorWithWhite:0.08 alpha:0.82] : [UIColor colorWithWhite:0.97 alpha:0.9];
+        v.layer.borderColor = (dark ? [UIColor colorWithWhite:1 alpha:0.18] : [UIColor colorWithWhite:0 alpha:0.15]).CGColor;
+    }
+    self.label.textColor = [self fg];
+    self.pageLabel.textColor = dark ? [UIColor colorWithRed:0.45 green:0.8 blue:1 alpha:1] : [UIColor colorWithRed:0.04 green:0.44 blue:0.84 alpha:1];
+    self.countLabel.textColor = dark ? [UIColor colorWithWhite:1 alpha:0.6] : [UIColor colorWithWhite:0 alpha:0.5];
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)prev {
+    [super traitCollectionDidChange:prev];
+    [self applyTheme];
+    [self render];
 }
 - (void)step:(NSInteger)d {
     if (self.mode || !self.items.count) return;
@@ -1079,13 +1109,13 @@ static RFConsoleController *gConsole;
     if (self.mode == 1) { StopRecording(YES); return; }
     if (self.mode == 2) { gPlayer.stopReason = @"You pressed Stop"; gPlayer.stopRequested = YES; return; }
     NSDictionary *it = self.index < (NSInteger)self.items.count ? self.items[self.index] : nil;
-    if (!it) return;
+    if (!it || [it[@"id"] isEqualToString:@"none"]) return;
     if ([it[@"id"] isEqualToString:@"rec"]) StartRecording();
     else if ([it[@"id"] isEqualToString:@"shot"]) [self takeScreenshot];
     else PlayRecord(it[@"id"]);
 }
-// Screenshot mode: the screen (without the console) is added as a step to this app's "Screens" record,
-// to be turned into taps and image checks in the Reflex app.
+// Screenshot mode: the screen (without the console) is saved to this app's screenshot library,
+// to be used for taps and image checks in the Reflex app.
 - (void)takeScreenshot {
     if (self.mode) return;
     gWindow.alpha = 0;
@@ -1093,49 +1123,30 @@ static RFConsoleController *gConsole;
         CGImageRef img = CaptureScreen();
         gWindow.alpha = MIN(1, MAX(0.2, D(@"consoleAlpha") ?: 0.75));
         if (!img) { self.label.text = @"No picture"; return; }
-        NSMutableDictionary *st = [[NSDictionary dictionaryWithContentsOfFile:RF_STATE] mutableCopy] ?: [NSMutableDictionary dictionary];
-        NSMutableDictionary *drafts = [st[@"screens"] mutableCopy] ?: [NSMutableDictionary dictionary];
-        NSString *rid = drafts[gFrontApp];
-        NSString *dir = rid ? [RF_RECORDS stringByAppendingPathComponent:rid] : nil;
-        NSData *data = dir ? [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:@"record.json"]] : nil;
-        NSMutableDictionary *rec = data ? [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingMutableContainers error:nil] : nil;
-        if (![rec isKindOfClass:NSMutableDictionary.class]) {
-            rid = NSUUID.UUID.UUIDString;
-            dir = [RF_RECORDS stringByAppendingPathComponent:rid];
-            [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-            NSDateFormatter *f = [NSDateFormatter new];
-            f.dateFormat = @"d MMM HH:mm";
-            CGRect fixed = UIScreen.mainScreen.fixedCoordinateSpace.bounds;
-            rec = [@{@"version": @2, @"id": rid, @"label": [@"Screens " stringByAppendingString:[f stringFromDate:NSDate.date]],
-                     @"app": gFrontApp, @"appName": gFrontName ?: @"", @"scope": @0, @"page": @(RFPageMain), @"repeat": @1,
-                     @"interval": @0, @"speed": @1.0, @"created": @((long long)NSDate.date.timeIntervalSince1970),
-                     @"screen": @[@(fixed.size.width), @(fixed.size.height)], @"steps": [NSMutableArray array]} mutableCopy];
-            drafts[gFrontApp] = rid;
-            st[@"screens"] = drafts;
-            [st writeToFile:RF_STATE atomically:YES];
-        }
-        NSMutableArray *steps = RFStepsOf(rec);
+        // into this app's screenshot library (not a script); pick them in the Reflex app with "Use Screenshot"
+        NSString *dir = [RF_SCREENS stringByAppendingPathComponent:gFrontApp ?: @"unknown"];
+        [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSDateFormatter *f = [NSDateFormatter new];
+        f.dateFormat = @"yyyyMMdd-HHmmss";
         NSString *name = nil;
         for (int n = 0; !name || [NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:name]]; n++)
-            name = [NSString stringWithFormat:@"screen_%d.jpg", n];
+            name = n ? [NSString stringWithFormat:@"screen_%@_%d.jpg", [f stringFromDate:NSDate.date], n] : [NSString stringWithFormat:@"screen_%@.jpg", [f stringFromDate:NSDate.date]];
         NSData *jpg = UIImageJPEGRepresentation([UIImage imageWithCGImage:img], 0.95);
         CGImageRelease(img);
         if (![jpg writeToFile:[dir stringByAppendingPathComponent:name] atomically:YES]) { self.label.text = @"Not saved"; return; }
-        [steps addObject:@{@"type": @"screen", @"name": [NSString stringWithFormat:@"Screen %lu", (unsigned long)steps.count + 1], @"delay": @1.0, @"shot": name}];
-        rec[@"steps"] = steps;
-        [rec removeObjectForKey:@"strokes"];
-        [[NSJSONSerialization dataWithJSONObject:rec options:0 error:nil] writeToFile:[dir stringByAppendingPathComponent:@"record.json"] atomically:YES];
-        Log(@"screenshot %lu saved to '%@'", (unsigned long)steps.count, rec[@"label"]);
-        LoadRecords();
+        if (gFrontName.length) [@{@"name": gFrontName} writeToFile:[dir stringByAppendingPathComponent:@"app.plist"] atomically:YES];
+        NSUInteger count = 0;
+        for (NSString *x in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) if ([x.pathExtension isEqualToString:@"jpg"]) count++;
+        Log(@"screenshot saved to the %@ library (%lu)", gFrontApp, (unsigned long)count);
         notify_post(RF_NOTIFY_RECORDS);
-        self.label.text = [NSString stringWithFormat:@"Saved %lu", (unsigned long)steps.count];
+        self.label.text = [NSString stringWithFormat:@"Saved %lu", (unsigned long)count];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [self reload]; });
     });
 }
 - (void)openEditor:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan || self.mode) return;
     NSDictionary *it = self.index < (NSInteger)self.items.count ? self.items[self.index] : nil;
-    BOOL special = !it || [it[@"id"] isEqualToString:@"rec"] || [it[@"id"] isEqualToString:@"shot"];
+    BOOL special = !it || [it[@"id"] isEqualToString:@"rec"] || [it[@"id"] isEqualToString:@"shot"] || [it[@"id"] isEqualToString:@"none"];
     NSString *url = special ? @"reflex://" : [@"reflex://record/" stringByAppendingString:it[@"id"]];
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil];
 }
