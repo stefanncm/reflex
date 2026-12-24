@@ -2902,9 +2902,6 @@ static void PresentMenuSheet(UIViewController *vc, UIMenu *m, UIView *src) {
         ws.record[@"speed"] = @(v); [ws save];
     }) to:rep tap:nil];
 
-    RFSection *timing = [self section:@"Pauses" footer:@"Makes the waits before all steps shorter or longer."];
-    [self add:ButtonCell(@"Halve Pauses (÷2)", NO) to:timing tap:^{ [ws scaleWaits:0.5]; }];
-    [self add:ButtonCell(@"Double Pauses (×2)", NO) to:timing tap:^{ [ws scaleWaits:2]; }];
 
     RFSection *more = [self section:nil footer:nil];
     [self add:ButtonCell(@"Share Record…", NO) to:more tap:^{
