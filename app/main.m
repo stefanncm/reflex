@@ -38,6 +38,8 @@
     if (url.isFileURL) { [self.home importURL:url]; return; }
     // reflex://record/<id>
     if ([url.host isEqualToString:@"record"] && url.pathComponents.count > 1) [self.home openRecord:url.pathComponents[1]];
+    // reflex://script/<id>: the script's items (press and hold on the console)
+    if ([url.host isEqualToString:@"script"] && url.pathComponents.count > 1) [self.home openScript:url.pathComponents[1]];
 }
 - (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options {
     [self handle:url];

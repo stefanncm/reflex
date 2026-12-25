@@ -1160,7 +1160,7 @@ static RFConsoleController *gConsole;
     if (self.mode) return;
     NSDictionary *it = self.index < (NSInteger)self.items.count ? self.items[self.index] : nil;
     BOOL special = !it || [it[@"id"] isEqualToString:@"rec"] || [it[@"id"] isEqualToString:@"shot"] || [it[@"id"] isEqualToString:@"none"];
-    NSString *url = special ? @"reflex://" : [@"reflex://record/" stringByAppendingString:it[@"id"]];
+    NSString *url = special ? @"reflex://" : [@"reflex://script/" stringByAppendingString:it[@"id"]];
     [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:nil];
 }
 - (void)move:(UIPanGestureRecognizer *)g {

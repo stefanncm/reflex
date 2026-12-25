@@ -1191,7 +1191,7 @@ static void PresentMask(UIViewController *vc, NSMutableDictionary *record, NSMut
         NSMutableDictionary *cond = [RFStore condOf:s];
         BOOL checks = [self usesOwnRect] || [s[@"cond"][@"on"] boolValue];
         if (cond && checks && [cond[@"piece"] length]) {
-            UITableViewCell *mc = ValueCell(@"Erase Parts", [cond[@"mask"] length] ? @"Some erased" : @"None", YES);
+            UITableViewCell *mc = ValueCell(@"Edit Mask", [cond[@"mask"] length] ? @"Some erased" : @"None", YES);
             mc.imageView.image = [UIImage systemImageNamed:@"eraser"];
             [self add:mc to:pic tap:^{ PresentMask(ws, ws.record, ws.step, ^{ [ws save]; [ws rebuild]; }); }];
         }
@@ -2122,8 +2122,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     UIAction *dup = [UIAction actionWithTitle:@"Duplicate" image:[UIImage systemImageNamed:@"plus.square.on.square"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ [ws insertStep:[ws copyOf:ws.steps[i]] at:i + 1 joinAfter:i]; ws.selected = i + 1; }];
     }];
-    (void)edit;   // Edit: tap the item's picture
-    NSArray *mid = @[dup];
+    NSArray *mid = @[edit, dup];   // Edit: also by tapping the item's picture
     UIAction *skip = [UIAction actionWithTitle:off ? @"Unskip" : @"Toggle Skip" image:[UIImage systemImageNamed:off ? @"checkmark.circle" : @"nosign"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ ws.steps[i][@"off"] = @(!off); }];
     }];
@@ -3135,6 +3134,19 @@ void RFApplyTheme(void) {
     [self.navigationController pushViewController:p animated:YES];
 }
 - (void)openSettings { [self.navigationController pushViewController:[RFSettingsController new] animated:YES]; }
+- (void)openScript:(NSString *)rid {   // the console's press-and-hold: straight to the script's items
+    NSMutableDictionary *r = [RFStore recordWithID:rid];
+    if (!r) return;
+    [self.navigationController popToRootViewControllerAnimated:NO];
+    RFRecordController *c = [RFRecordController new];
+    c.record = r;
+    [c loadViewIfNeeded];
+    RFScriptEditor *e = [RFScriptEditor new];
+    e.record = c.record;
+    e.steps = c.steps;
+    [self.navigationController pushViewController:c animated:NO];
+    [self.navigationController pushViewController:e animated:YES];
+}
 - (void)openRecord:(NSString *)rid {
     NSMutableDictionary *r = [RFStore recordWithID:rid];
     if (!r) return;
