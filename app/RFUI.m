@@ -1597,6 +1597,8 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
 @property (nonatomic) NSInteger depth;
 @property (nonatomic) int loopIcon;   // 1 Start Loop, 2 End Loop
 @property (nonatomic, copy) void (^onStrip)(void);
+@property (nonatomic, copy) void (^onPen)(void);   // pencil on the right: opens the editor
+@property (nonatomic, strong) UIButton *pen;
 @end
 @implementation RFStepCard
 - (UILabel *)mark {
@@ -1653,10 +1655,18 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         self.ok = [self mark];
         self.fail = [self mark];
         self.count = [self mark];
+        self.pen = [UIButton buttonWithType:UIButtonTypeSystem];
+        [self.pen setImage:[UIImage systemImageNamed:@"pencil" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+        self.pen.tintColor = UIColor.systemBlueColor;
+        self.pen.backgroundColor = Dyn(0x3A404A, 0xEEF1F5);
+        self.pen.layer.cornerRadius = 16;
+        [self.pen addTarget:self action:@selector(penTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self.card addSubview:self.pen];
     }
     return self;
 }
 - (void)stripTapped { if (self.onStrip) self.onStrip(); }
+- (void)penTapped { if (self.onPen) self.onPen(); }
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGSize b = self.contentView.bounds.size;
@@ -1684,8 +1694,10 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     self.fail.frame = CGRectMake(mx, both ? mid + 2 : mid - mh / 2, fw, mh);
     self.ok.layer.cornerRadius = self.fail.layer.cornerRadius = 6;
     CGFloat cw = self.count.text.length ? self.count.bounds.size.width + 8 : 0;
-    CGFloat right = 0;
-    self.count.frame = CGRectMake(c.width - cw - 6, 6, cw, 15);
+    self.pen.hidden = self.onPen == nil;
+    CGFloat right = self.pen.hidden ? 0 : 40;
+    self.pen.frame = CGRectMake(c.width - 38, (c.height - 32) / 2, 32, 32);
+    self.count.frame = CGRectMake(c.width - right - cw - 6, 6, cw, 15);
     if (self.loopIcon) {   // number under the arrow's tail: bottom right on Start Loop, bottom left on End Loop
         UILabel *m = self.loopIcon == 1 ? self.fail : self.ok;
         [m sizeToFit];
@@ -2113,7 +2125,8 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     UIAction *dup = [UIAction actionWithTitle:@"Duplicate" image:[UIImage systemImageNamed:@"plus.square.on.square"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ [ws insertStep:[ws copyOf:ws.steps[i]] at:i + 1 joinAfter:i]; ws.selected = i + 1; }];
     }];
-    NSArray *mid = @[edit, dup];
+    (void)edit;   // Edit is the pencil on each row now
+    NSArray *mid = @[dup];
     UIAction *skip = [UIAction actionWithTitle:off ? @"Unskip" : @"Toggle Skip" image:[UIImage systemImageNamed:off ? @"checkmark.circle" : @"nosign"] identifier:nil handler:^(UIAction *a) {
         [ws change:^{ ws.steps[i][@"off"] = @(!off); }];
     }];
@@ -2153,6 +2166,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
         c.card.layer.borderColor = UIColor.clearColor.CGColor;
         c.card.alpha = 1;
         c.onStrip = nil;
+        c.onPen = nil;
         [c setNeedsLayout];
         return c;
     }
@@ -2212,6 +2226,7 @@ static NSString *DestMark(NSArray *steps, NSDictionary *d, NSString *targetKey, 
     __weak typeof(self) ws = self;
     NSInteger row = ip.row;
     c.onStrip = ^{ [ws change:^{ ws.steps[row][@"off"] = @(![ws.steps[row][@"off"] boolValue]); }]; };
+    c.onPen = ^{ [ws openStep:row]; };
     [c setNeedsLayout];
     return c;
 }
